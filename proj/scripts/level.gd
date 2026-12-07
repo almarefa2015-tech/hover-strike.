@@ -24,7 +24,7 @@ const KINDS := {
 	"power": {"size": 12.0, "hp": 300.0, "r": 6.0, "pts": 150},
 	"radar": {"size": 9.0, "hp": 250.0, "r": 4.5, "pts": 150},
 	"ammo": {"size": 16.0, "hp": 200.0, "r": 8.0, "pts": 100, "drop": "missile"},
-	"wall": {"size": 14.0, "hp": 400.0, "r": 0.0, "pts": 20},
+	"wall": {"size": 14.0, "hp": 400.0, "r": 5.0, "pts": 20},
 }
 
 var noise := FastNoiseLite.new()
@@ -678,6 +678,26 @@ func _shot(pos: Vector3, v: Vector3, w: Dictionary, mine: bool, homing: Node3D =
 		"life": life, "homing": homing, "col": w["color"], "freeze": w == Game.WEAPONS["freeze"]})
 
 
+func _is_cover(u: Node3D) -> bool:
+	var k: Dictionary = KINDS[u.get_meta("kind")]
+	return not k.has("spd") and float(k["r"]) >= 3.0
+
+
+## True if nothing solid stands between a and b (2D check against building circles).
+func _clear_line(a: Vector3, b: Vector3, ignore: Node3D = null) -> bool:
+	var a2 := Vector2(a.x, a.z)
+	var b2 := Vector2(b.x, b.z)
+	for u: Node3D in units:
+		if u == ignore or not _is_cover(u):
+			continue
+		var c := Vector2(u.position.x, u.position.z)
+		var r: float = float(KINDS[u.get_meta("kind")]["r"]) * 0.85
+		var cp := Geometry2D.get_closest_point_to_segment(c, a2, b2)
+		if cp.distance_to(c) < r and cp.distance_to(a2) > r * 0.5:
+			return false
+	return true
+
+
 func _update_shots(dt: float) -> void:
 	for s in shots.duplicate():
 		var n: Node3D = s["node"]
@@ -695,8 +715,15 @@ func _update_shots(dt: float) -> void:
 				if (n.position - c).length() < r:
 					hit = true
 					break
-		elif (n.position - (player.position + Vector3.UP * 1.5)).length() < 3.2:
-			hit = true
+		else:
+			if (n.position - (player.position + Vector3.UP * 1.5)).length() < 3.2:
+				hit = true
+			else:
+				for u: Node3D in units:
+					if _is_cover(u) and Vector2(n.position.x - u.position.x, n.position.z - u.position.z).length() < float(KINDS[u.get_meta("kind")]["r"]) * 0.85 and n.position.y < u.position.y + float(u.get_child(0).get_meta("height", 8.0)):
+						hit = true
+						s["blocked"] = true
+						break
 		if n.position.y < height(n.position.x, n.position.z):
 			hit = true
 		if hit or s["life"] <= 0.0:
@@ -719,7 +746,7 @@ func _explode_shot(s: Dictionary) -> void:
 					u.set_meta("frozen", 4.0)
 		if splash > 15.0:
 			shake = 1.2
-	else:
+	elif not s.get("blocked", false):
 		_hurt_player(s["dmg"])
 
 
@@ -804,7 +831,7 @@ func _update_units(dt: float) -> void:
 		elif spd == 0.0 and dist < float(k["rng"]):
 			pass
 		var cd: float = u.get_meta("cd") - dt * slow
-		if cd <= 0.0 and dist < float(k["rng"]):
+		if cd <= 0.0 and dist < float(k["rng"]) and (k.has("fly") or _clear_line(u.position, ppos, u)):
 			cd = float(k["rate"]) * rng.randf_range(0.8, 1.3)
 			var muzzle := u.position + Vector3.UP * (2.5 if not k.has("fly") else 0.5)
 			var aim := (ppos + Vector3.UP * 1.5 - muzzle).normalized()
