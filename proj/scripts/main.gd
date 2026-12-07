@@ -6,10 +6,15 @@ var current: Node
 
 func _ready() -> void:
 	get_tree().quit_on_go_back = false
-	show_menu()
 	var args := OS.get_cmdline_user_args()
 	if args.has("--autotest"):
+		show_menu()
 		_autotest(args)
+		return
+	var intro := Control.new()
+	intro.set_script(load("res://scripts/intro.gd"))
+	intro.done.connect(show_menu)
+	_swap(intro)
 
 
 func _swap(n: Node) -> void:
@@ -41,6 +46,7 @@ func show_menu() -> void:
 	box.add_theme_constant_override("separation", 22)
 	menu.add_child(box)
 	box.add_child(_label("HOVER STRIKE", 76, Color(0.45, 1.0, 0.5)))
+	box.add_child(_label("RICOIL", 40, Color(0.4, 0.85, 1.0)))
 	box.add_child(_label("Destroy the enemy command base!", 26, Color(0.8, 0.9, 1.0)))
 	box.add_child(_label("Mission %d" % Game.level, 30, Color(1.0, 0.85, 0.3)))
 	var play := make_button("PLAY", start_mission, Color(0.2, 0.7, 0.25))

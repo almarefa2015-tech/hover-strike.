@@ -959,7 +959,7 @@ func _end(won: bool, quit := false) -> void:
 	if won and not Game.rated and Game.rate_asks < 3:
 		Game.rate_asks += 1
 		Game.save_data()
-		box.add_child(M._label("Enjoying Hover Strike? Please rate us on Google Play!", 24, Color(0.9, 0.9, 1)))
+		box.add_child(M._label("Enjoying Hover Strike: Ricoil? Please rate us on Google Play!", 24, Color(0.9, 0.9, 1)))
 		var rate := M.make_button("RATE NOW ★", Game.open_store_page, Color(0.95, 0.6, 0.1))
 		rate.custom_minimum_size = Vector2(260, 70)
 		var c := CenterContainer.new()
