@@ -1,0 +1,83 @@
+extends Node
+## Global settings, save data and helpers for Hover Strike.
+
+const PACKAGE := "com.khaled.hoverstrike"
+const SUPPORT_EMAIL := "eng.khaled.musician@gmail.com"
+const SAVE_PATH := "user://save.cfg"
+
+## Weapons, in the order the player unlocks/cycles them.
+## dmg = damage per hit, rate = seconds between shots, speed = projectile speed,
+## splash = explosion radius, ammo = -1 for unlimited.
+const WEAPONS := {
+	"plasma": {"name": "PLASMA CANNON", "dmg": 22.0, "rate": 0.28, "speed": 95.0, "splash": 3.0, "ammo": -1, "color": Color(0.3, 1.0, 0.4)},
+	"missile": {"name": "HOMING MISSILES", "dmg": 45.0, "rate": 0.7, "speed": 55.0, "splash": 6.0, "ammo": 24, "color": Color(1.0, 0.55, 0.15)},
+	"flame": {"name": "FLAME CANNON", "dmg": 6.0, "rate": 0.06, "speed": 40.0, "splash": 2.5, "ammo": 300, "color": Color(1.0, 0.4, 0.05)},
+	"freeze": {"name": "FREEZE CANNON", "dmg": 10.0, "rate": 0.45, "speed": 70.0, "splash": 4.0, "ammo": 30, "color": Color(0.5, 0.85, 1.0)},
+	"lightning": {"name": "LIGHTNING CHAIN", "dmg": 30.0, "rate": 0.55, "speed": 0.0, "splash": 0.0, "ammo": 40, "color": Color(0.6, 0.8, 1.0)},
+	"mega": {"name": "MEGA BOMB", "dmg": 400.0, "rate": 1.5, "speed": 45.0, "splash": 22.0, "ammo": 2, "color": Color(1.0, 0.9, 0.3)},
+}
+const WEAPON_ORDER := ["plasma", "missile", "flame", "freeze", "lightning", "mega"]
+
+var level := 1
+var best_level := 1
+var rated := false
+var rate_asks := 0
+var sound_on := true
+
+
+func _ready() -> void:
+	load_data()
+
+
+func load_data() -> void:
+	var cf := ConfigFile.new()
+	if cf.load(SAVE_PATH) != OK:
+		return
+	best_level = int(cf.get_value("game", "best_level", 1))
+	rated = bool(cf.get_value("game", "rated", false))
+	rate_asks = int(cf.get_value("game", "rate_asks", 0))
+	sound_on = bool(cf.get_value("game", "sound_on", true))
+
+
+func save_data() -> void:
+	var cf := ConfigFile.new()
+	cf.set_value("game", "best_level", best_level)
+	cf.set_value("game", "rated", rated)
+	cf.set_value("game", "rate_asks", rate_asks)
+	cf.set_value("game", "sound_on", sound_on)
+	cf.save(SAVE_PATH)
+
+
+func open_store_page() -> void:
+	rated = true
+	save_data()
+	if OS.get_name() == "Android":
+		OS.shell_open("market://details?id=" + PACKAGE)
+	else:
+		OS.shell_open("https://play.google.com/store/apps/details?id=" + PACKAGE)
+
+
+## Loads a GLB, scales it so its largest horizontal side is `size` metres,
+## centres it and puts its lowest point at y = 0. Front of the models faces +Z.
+func make_model(name: String, size: float) -> Node3D:
+	var holder := Node3D.new()
+	var m: Node3D = load("res://models/%s.glb" % name).instantiate()
+	holder.add_child(m)
+	var aabb := AABB()
+	var first := true
+	for mi in m.find_children("*", "MeshInstance3D", true, false):
+		var xf := Transform3D.IDENTITY
+		var n: Node = mi
+		while n != null and n != holder:
+			if n is Node3D:
+				xf = (n as Node3D).transform * xf
+			n = n.get_parent()
+		var a: AABB = xf * (mi as MeshInstance3D).mesh.get_aabb()
+		aabb = a if first else aabb.merge(a)
+		first = false
+	var s := size / maxf(maxf(aabb.size.x, aabb.size.z), 0.001)
+	m.scale = Vector3.ONE * s
+	var c := aabb.get_center()
+	m.position = Vector3(-c.x * s, -aabb.position.y * s, -c.z * s)
+	holder.set_meta("height", aabb.size.y * s)
+	return holder

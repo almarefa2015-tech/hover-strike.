@@ -1,0 +1,967 @@
+extends Node3D
+## One Hover Strike mission: terrain, enemy base, player hover tank, weapons, HUD.
+
+signal finished(won: bool)
+
+const MAP := 200.0            # half size of the playable area (metres)
+const CAM_OFFSET := Vector3(0, 19, -17)
+
+## Enemy / building definitions.
+## size = model width, hp, r = collision radius, spd = move speed (0 = static),
+## fly = flying height, rng = fire range, rate = seconds between shots, dmg = shot damage.
+const KINDS := {
+	"turret": {"size": 6.0, "hp": 120.0, "r": 3.0, "spd": 0.0, "rng": 55.0, "rate": 1.3, "dmg": 6.0, "pts": 50},
+	"bunker": {"size": 9.0, "hp": 220.0, "r": 4.5, "spd": 0.0, "rng": 50.0, "rate": 2.0, "dmg": 10.0, "pts": 80},
+	"watchtower": {"size": 7.0, "hp": 90.0, "r": 3.5, "spd": 0.0, "rng": 60.0, "rate": 1.0, "dmg": 4.0, "pts": 40},
+	"scout_buggy": {"size": 5.0, "hp": 50.0, "r": 2.5, "spd": 15.0, "rng": 30.0, "rate": 0.8, "dmg": 3.0, "pts": 30},
+	"enemy_tank": {"size": 7.0, "hp": 160.0, "r": 3.5, "spd": 7.0, "rng": 45.0, "rate": 1.8, "dmg": 10.0, "pts": 100},
+	"missile_truck": {"size": 8.0, "hp": 120.0, "r": 4.0, "spd": 6.0, "rng": 70.0, "rate": 3.2, "dmg": 15.0, "pts": 120, "homing": true},
+	"walker": {"size": 8.0, "hp": 260.0, "r": 4.0, "spd": 4.0, "rng": 50.0, "rate": 1.1, "dmg": 8.0, "pts": 150},
+	"helicopter": {"size": 9.0, "hp": 110.0, "r": 4.5, "spd": 12.0, "fly": 16.0, "rng": 55.0, "rate": 0.9, "dmg": 5.0, "pts": 120},
+	"hq": {"size": 30.0, "hp": 1500.0, "r": 14.0, "pts": 1000},
+	"factory": {"size": 22.0, "hp": 700.0, "r": 10.0, "pts": 400},
+	"fuel": {"size": 12.0, "hp": 80.0, "r": 6.0, "pts": 60, "boom": 18.0},
+	"power": {"size": 12.0, "hp": 300.0, "r": 6.0, "pts": 150},
+	"radar": {"size": 9.0, "hp": 250.0, "r": 4.5, "pts": 150},
+	"ammo": {"size": 16.0, "hp": 200.0, "r": 8.0, "pts": 100, "drop": "missile"},
+	"wall": {"size": 14.0, "hp": 400.0, "r": 0.0, "pts": 20},
+}
+
+var noise := FastNoiseLite.new()
+var rng := RandomNumberGenerator.new()
+var player: Node3D
+var player_hp := 150.0
+var player_max := 150.0
+var yaw := 0.0
+var vel := Vector3.ZERO
+var units: Array = []       # Array of Node3D with meta data (enemies + buildings)
+var shots: Array = []       # Array of Dictionary
+var pickups: Array = []     # Array of Node3D
+var weapons := {}           # name -> ammo (-1 unlimited)
+var weapon := "plasma"
+var fire_cd := 0.0
+var firing := false
+var score := 0
+var done := false
+var hq: Node3D
+var factory: Node3D
+var spawn_cd := 10.0
+var cam: Camera3D
+var shake := 0.0
+var t := 0.0
+var diff := 1.0
+
+# HUD
+var hud: CanvasLayer
+var hp_bar: ProgressBar
+var lbl_weapon: Label
+var lbl_info: Label
+var lbl_msg: Label
+var msg_time := 0.0
+var joy_base: Control
+var joy_knob: Control
+var joy_touch := -1
+var joy_vec := Vector2.ZERO
+var fire_touch := -1
+var btn_fire: Control
+
+var glow_mats := {}
+
+
+func _ready() -> void:
+	rng.randomize()
+	diff = 1.0 + 0.15 * (Game.level - 1)
+	noise.seed = 7 + Game.level
+	noise.frequency = 0.008
+	noise.fractal_octaves = 3
+	_build_world()
+	_build_player()
+	_build_base()
+	_build_hud()
+	weapons = {"plasma": -1, "missile": 12}
+	_update_weapon_label()
+	flash("DESTROY THE ENEMY HQ!", 3.5)
+
+
+# ---------------------------------------------------------------- world
+
+func height(x: float, z: float) -> float:
+	var h := noise.get_noise_2d(x, z) * 9.0
+	# flatten the enemy base and the start area
+	var base_d := Vector2(x, z - 110.0).length()
+	var start_d := Vector2(x, z + 150.0).length()
+	h *= clampf((base_d - 55.0) / 40.0, 0.0, 1.0)
+	h *= clampf((start_d - 15.0) / 30.0, 0.0, 1.0)
+	return h
+
+
+func _build_world() -> void:
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var ps := ProceduralSkyMaterial.new()
+	ps.sky_top_color = Color(0.18, 0.32, 0.6)
+	ps.sky_horizon_color = Color(0.75, 0.55, 0.45)
+	ps.ground_horizon_color = Color(0.5, 0.4, 0.35)
+	ps.ground_bottom_color = Color(0.2, 0.18, 0.16)
+	sky.sky_material = ps
+	e.sky = sky
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.95, 0.92, 0.9)
+	e.ambient_light_energy = 0.4
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	e.tonemap_exposure = 0.8
+	e.fog_enabled = true
+	e.fog_light_color = Color(0.7, 0.6, 0.55)
+	e.fog_density = 0.0012
+	env.environment = e
+	add_child(env)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-52, 35, 0)
+	sun.light_energy = 0.9
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 120.0
+	add_child(sun)
+
+	# terrain mesh with vertex colours (grass / dirt / rock by height and slope)
+	var n := 110
+	var size := MAP * 2.0 + 120.0
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var step := size / n
+	var h0 := -size * 0.5
+	for i in n:
+		for j in n:
+			var x0 := h0 + i * step
+			var z0 := h0 + j * step
+			var quad := [Vector2(x0, z0), Vector2(x0 + step, z0), Vector2(x0 + step, z0 + step), Vector2(x0, z0 + step)]
+			for idx in [0, 1, 2, 0, 2, 3]:
+				var p: Vector2 = quad[idx]
+				var y := height(p.x, p.y)
+				var nx := height(p.x - 1.0, p.y) - height(p.x + 1.0, p.y)
+				var nz := height(p.x, p.y - 1.0) - height(p.x, p.y + 1.0)
+				st.set_normal(Vector3(nx, 2.0, nz).normalized())
+				st.set_color(_ground_color(p.x, p.y, y))
+				st.add_vertex(Vector3(p.x, y, p.y))
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.95
+	mi.material_override = mat
+	add_child(mi)
+
+	cam = Camera3D.new()
+	cam.fov = 55.0
+	cam.far = 600.0
+	add_child(cam)
+
+
+func _ground_color(x: float, z: float, y: float) -> Color:
+	var base_d := Vector2(x, z - 110.0).length()
+	var v := noise.get_noise_2d(x * 4.0, z * 4.0) * 0.08
+	var c: Color
+	if base_d < 60.0:
+		c = Color(0.3, 0.29, 0.27)   # concrete base ground
+	elif y > 5.0:
+		c = Color(0.36, 0.3, 0.24)  # rocky hills
+	elif y < -4.0:
+		c = Color(0.42, 0.34, 0.22)  # dry valleys
+	else:
+		c = Color(0.2, 0.32, 0.12)   # grass
+	return Color(c.r + v, c.g + v, c.b + v)
+
+
+# ---------------------------------------------------------------- player
+
+func _build_player() -> void:
+	player = Node3D.new()
+	var m := Game.make_model("hover_tank", 7.0)
+	m.name = "Model"
+	player.add_child(m)
+	# blue hover glow under the tank
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(0.3, 0.7, 1.0)
+	glow.light_energy = 2.5
+	glow.omni_range = 7.0
+	glow.position = Vector3(0, 0.3, 0)
+	player.add_child(glow)
+	var jets := CPUParticles3D.new()
+	jets.amount = 40
+	jets.lifetime = 0.35
+	jets.direction = Vector3.DOWN
+	jets.spread = 25.0
+	jets.initial_velocity_min = 4.0
+	jets.initial_velocity_max = 7.0
+	jets.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	jets.emission_box_extents = Vector3(2.2, 0.1, 2.6)
+	jets.scale_amount_min = 0.25
+	jets.scale_amount_max = 0.45
+	jets.mesh = _glow_quad(Color(0.4, 0.8, 1.0))
+	jets.position = Vector3(0, 0.6, 0)
+	player.add_child(jets)
+	player.position = Vector3(0, height(0, -150), -150)
+	add_child(player)
+
+
+func _glow_quad(col: Color) -> QuadMesh:
+	var q := QuadMesh.new()
+	q.size = Vector2.ONE
+	q.material = _glow_mat(col)
+	return q
+
+
+func _glow_mat(col: Color) -> StandardMaterial3D:
+	var key := col.to_html()
+	if glow_mats.has(key):
+		return glow_mats[key]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.albedo_color = col
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = _soft_dot()
+	glow_mats[key] = m
+	return m
+
+
+var _dot_tex: ImageTexture
+func _soft_dot() -> ImageTexture:
+	if _dot_tex != null:
+		return _dot_tex
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 64:
+			var d := Vector2(x - 31.5, y - 31.5).length() / 32.0
+			var a := clampf(1.0 - d, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1, 1, 1, a * a))
+	_dot_tex = ImageTexture.create_from_image(img)
+	return _dot_tex
+
+
+# ---------------------------------------------------------------- enemy base
+
+func _spawn(kind: String, pos: Vector2, facing := PI) -> Node3D:
+	if not ResourceLoader.exists("res://models/%s.glb" % kind):
+		return null
+	var k: Dictionary = KINDS[kind]
+	var u := Node3D.new()
+	u.add_child(Game.make_model(kind, k["size"]))
+	u.position = Vector3(pos.x, height(pos.x, pos.y) + float(k.get("fly", 0.0)), pos.y)
+	u.rotation.y = facing
+	u.set_meta("kind", kind)
+	u.set_meta("hp", float(k["hp"]) * diff)
+	u.set_meta("max", float(k["hp"]) * diff)
+	u.set_meta("cd", rng.randf_range(0.5, 2.0))
+	u.set_meta("frozen", 0.0)
+	add_child(u)
+	units.append(u)
+	return u
+
+
+func _build_base() -> void:
+	var b := Vector2(0, 110)
+	hq = _spawn("hq", b)
+	factory = _spawn("factory", b + Vector2(-38, -10))
+	_spawn("power", b + Vector2(36, -6))
+	_spawn("radar", b + Vector2(30, 22))
+	_spawn("ammo", b + Vector2(-34, 26))
+	for p in [Vector2(-18, -40), Vector2(22, -38), Vector2(-50, -35)]:
+		_spawn("fuel", b + p)
+	for i in 7:
+		var x := -48.0 + i * 16.0
+		if absf(x) > 8.0:
+			_spawn("wall", b + Vector2(x, -52), 0.0)
+	for p in [Vector2(-10, -60), Vector2(10, -60), Vector2(-55, -20), Vector2(55, -20), Vector2(0, 45)]:
+		_spawn("turret", b + p)
+	for p in [Vector2(-30, -62), Vector2(30, -62)]:
+		_spawn("bunker", b + p)
+	for p in [Vector2(-60, 40), Vector2(60, 40), Vector2(-62, -50), Vector2(62, -50)]:
+		_spawn("watchtower", b + p)
+	# defenders spread over the map
+	var defenders := ["scout_buggy", "scout_buggy", "enemy_tank", "enemy_tank", "missile_truck", "walker", "helicopter"]
+	for i in Game.level - 1:
+		defenders.append(["enemy_tank", "helicopter", "missile_truck", "walker"][i % 4])
+	for d in defenders:
+		var p := Vector2(rng.randf_range(-120, 120), rng.randf_range(-60, 70))
+		_spawn(d, p)
+	# weapon pickups along the way
+	_spawn_pickup("freeze", Vector2(-70, -90))
+	_spawn_pickup("flame", Vector2(80, -60))
+	_spawn_pickup("lightning", Vector2(-100, 20))
+	_spawn_pickup("mega", Vector2(110, 40))
+	_spawn_pickup("health", Vector2(0, -40))
+
+
+func _spawn_pickup(kind: String, pos: Vector2) -> void:
+	var p := Node3D.new()
+	var col: Color = Color(0.3, 1.0, 0.4) if kind == "health" else Game.WEAPONS[kind]["color"]
+	var orb := MeshInstance3D.new()
+	var s := SphereMesh.new()
+	s.radius = 1.1
+	s.height = 2.2
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.emission_enabled = true
+	m.emission = col
+	m.emission_energy_multiplier = 2.5
+	s.material = m
+	orb.mesh = s
+	orb.position.y = 2.2
+	p.add_child(orb)
+	var l := OmniLight3D.new()
+	l.light_color = col
+	l.light_energy = 2.0
+	l.omni_range = 8.0
+	l.position.y = 2.2
+	p.add_child(l)
+	var ring := CPUParticles3D.new()
+	ring.amount = 24
+	ring.lifetime = 1.2
+	ring.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+	ring.emission_ring_radius = 1.8
+	ring.emission_ring_inner_radius = 1.6
+	ring.emission_ring_height = 0.1
+	ring.emission_ring_axis = Vector3.UP
+	ring.direction = Vector3.UP
+	ring.spread = 5.0
+	ring.gravity = Vector3.ZERO
+	ring.initial_velocity_min = 1.5
+	ring.initial_velocity_max = 2.5
+	ring.scale_amount_min = 0.4
+	ring.scale_amount_max = 0.6
+	ring.mesh = _glow_quad(col)
+	p.add_child(ring)
+	p.position = Vector3(pos.x, height(pos.x, pos.y), pos.y)
+	p.set_meta("kind", kind)
+	add_child(p)
+	pickups.append(p)
+
+
+# ---------------------------------------------------------------- HUD
+
+func _build_hud() -> void:
+	hud = CanvasLayer.new()
+	add_child(hud)
+	var top := HBoxContainer.new()
+	top.position = Vector2(20, 14)
+	top.add_theme_constant_override("separation", 14)
+	hud.add_child(top)
+	hp_bar = ProgressBar.new()
+	hp_bar.custom_minimum_size = Vector2(300, 30)
+	hp_bar.show_percentage = false
+	var fg := StyleBoxFlat.new()
+	fg.bg_color = Color(0.3, 0.95, 0.35)
+	fg.set_corner_radius_all(8)
+	var bgs := StyleBoxFlat.new()
+	bgs.bg_color = Color(0, 0, 0, 0.55)
+	bgs.set_corner_radius_all(8)
+	hp_bar.add_theme_stylebox_override("fill", fg)
+	hp_bar.add_theme_stylebox_override("background", bgs)
+	top.add_child(hp_bar)
+	lbl_weapon = _hud_label("", 26, Color(1, 0.9, 0.4))
+	top.add_child(lbl_weapon)
+	lbl_info = _hud_label("", 22, Color(0.85, 0.9, 1.0))
+	lbl_info.position = Vector2(20, 54)
+	hud.add_child(lbl_info)
+	lbl_msg = _hud_label("", 44, Color(1, 1, 1))
+	lbl_msg.anchor_left = 0.0
+	lbl_msg.anchor_right = 1.0
+	lbl_msg.offset_top = 150
+	lbl_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud.add_child(lbl_msg)
+
+	var back := preload("res://scripts/main.gd").make_button("MENU", func(): _end(false, true), Color(0.35, 0.35, 0.5))
+	back.anchor_left = 1.0
+	back.anchor_right = 1.0
+	back.offset_left = -140
+	back.offset_right = -16
+	back.offset_top = 14
+	back.offset_bottom = 66
+	back.add_theme_font_size_override("font_size", 22)
+	hud.add_child(back)
+
+	# virtual joystick (left) and fire / weapon buttons (right)
+	joy_base = _circle(190.0, Color(1, 1, 1, 0.12))
+	joy_base.anchor_top = 1.0
+	joy_base.anchor_bottom = 1.0
+	joy_base.offset_left = 50
+	joy_base.offset_right = 240
+	joy_base.offset_top = -250
+	joy_base.offset_bottom = -60
+	hud.add_child(joy_base)
+	joy_knob = _circle(80.0, Color(1, 1, 1, 0.35))
+	joy_knob.position = Vector2(55, 55)
+	joy_base.add_child(joy_knob)
+
+	btn_fire = _circle(170.0, Color(1.0, 0.3, 0.2, 0.45))
+	btn_fire.anchor_left = 1.0
+	btn_fire.anchor_right = 1.0
+	btn_fire.anchor_top = 1.0
+	btn_fire.anchor_bottom = 1.0
+	btn_fire.offset_left = -220
+	btn_fire.offset_right = -50
+	btn_fire.offset_top = -230
+	btn_fire.offset_bottom = -60
+	hud.add_child(btn_fire)
+	var fl := _hud_label("FIRE", 34, Color.WHITE)
+	fl.size = Vector2(170, 170)
+	fl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	btn_fire.add_child(fl)
+
+	var sw := preload("res://scripts/main.gd").make_button("SWITCH\nWEAPON", _next_weapon, Color(0.25, 0.35, 0.75))
+	sw.anchor_left = 1.0
+	sw.anchor_right = 1.0
+	sw.anchor_top = 1.0
+	sw.anchor_bottom = 1.0
+	sw.offset_left = -380
+	sw.offset_right = -240
+	sw.offset_top = -130
+	sw.offset_bottom = -40
+	sw.add_theme_font_size_override("font_size", 20)
+	hud.add_child(sw)
+
+
+func _hud_label(txt: String, size: int, col: Color) -> Label:
+	var l := Label.new()
+	l.text = txt
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", col)
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	l.add_theme_constant_override("outline_size", 8)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _circle(d: float, col: Color) -> Panel:
+	var p := Panel.new()
+	p.custom_minimum_size = Vector2(d, d)
+	p.size = Vector2(d, d)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.set_corner_radius_all(int(d / 2))
+	sb.border_color = Color(1, 1, 1, 0.5)
+	sb.set_border_width_all(3)
+	p.add_theme_stylebox_override("panel", sb)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return p
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var e := event as InputEventScreenTouch
+		if e.pressed:
+			if Rect2(btn_fire.global_position, btn_fire.size).grow(30).has_point(e.position):
+				fire_touch = e.index
+				firing = true
+			elif e.position.x < get_viewport().get_visible_rect().size.x * 0.45 and e.position.y > 120:
+				joy_touch = e.index
+				_update_joy(e.position)
+		else:
+			if e.index == joy_touch:
+				joy_touch = -1
+				joy_vec = Vector2.ZERO
+				joy_knob.position = Vector2(55, 55)
+			if e.index == fire_touch:
+				fire_touch = -1
+				firing = false
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		if d.index == joy_touch:
+			_update_joy(d.position)
+
+
+func _update_joy(p: Vector2) -> void:
+	var c := joy_base.global_position + joy_base.size * 0.5
+	var v := (p - c) / 95.0
+	if v.length() > 1.0:
+		v = v.normalized()
+	joy_vec = v
+	joy_knob.position = Vector2(55, 55) + v * 70.0
+
+
+func flash(txt: String, dur := 2.0) -> void:
+	lbl_msg.text = txt
+	msg_time = dur
+
+
+func _update_weapon_label() -> void:
+	var a: int = weapons[weapon]
+	lbl_weapon.text = Game.WEAPONS[weapon]["name"] + ("" if a < 0 else "  x%d" % a)
+
+
+func _next_weapon() -> void:
+	var order: Array = Game.WEAPON_ORDER.filter(func(w): return weapons.has(w))
+	var i := order.find(weapon)
+	weapon = order[(i + 1) % order.size()]
+	_update_weapon_label()
+
+
+# ---------------------------------------------------------------- game loop
+
+func _process(dt: float) -> void:
+	t += dt
+	if msg_time > 0.0:
+		msg_time -= dt
+		if msg_time <= 0.0:
+			lbl_msg.text = ""
+	if done:
+		_update_shots(dt)
+		_update_camera(dt)
+		return
+	_update_player(dt)
+	_update_units(dt)
+	_update_shots(dt)
+	_update_pickups(dt)
+	_update_camera(dt)
+	hp_bar.value = player_hp / player_max * 100.0
+	var left := units.filter(func(u): return KINDS[u.get_meta("kind")].has("spd")).size()
+	lbl_info.text = "Score %d   Enemies %d" % [score, left]
+
+
+func _update_player(dt: float) -> void:
+	var mv := Vector3(-joy_vec.x, 0, -joy_vec.y)
+	# keyboard (testing on PC)
+	var kx := Input.get_axis("ui_right", "ui_left")
+	var kz := Input.get_axis("ui_down", "ui_up")
+	if kx != 0.0 or kz != 0.0:
+		mv = Vector3(kx, 0, kz).limit_length(1.0)
+	if Input.is_key_pressed(KEY_SPACE):
+		firing = true
+	vel = vel.lerp(mv * 22.0, 1.0 - exp(-4.0 * dt))
+	var np := player.position + vel * dt
+	np.x = clampf(np.x, -MAP, MAP)
+	np.z = clampf(np.z, -MAP, MAP)
+	# push out of buildings / static units
+	for u: Node3D in units:
+		var r: float = KINDS[u.get_meta("kind")]["r"]
+		if r <= 0.0 or KINDS[u.get_meta("kind")].has("fly"):
+			continue
+		var d := Vector2(np.x - u.position.x, np.z - u.position.z)
+		var minr := r + 3.0
+		if d.length() < minr and d.length() > 0.01:
+			var push := d.normalized() * minr
+			np.x = u.position.x + push.x
+			np.z = u.position.z + push.y
+	var hover := 1.2 + sin(t * 3.0) * 0.15
+	np.y = lerpf(player.position.y, height(np.x, np.z) + hover, 1.0 - exp(-10.0 * dt))
+	player.position = np
+	# face the target if there is one, otherwise the movement direction
+	var tgt := _best_target(70.0)
+	var want := yaw
+	if tgt != null:
+		var d := tgt.global_position - player.position
+		want = atan2(d.x, d.z)
+	elif vel.length() > 2.0:
+		want = atan2(vel.x, vel.z)
+	yaw = lerp_angle(yaw, want, 1.0 - exp(-7.0 * dt))
+	player.rotation.y = yaw
+	player.get_node("Model").rotation.z = clampf(-vel.dot(player.basis.x) * 0.012, -0.2, 0.2)
+	fire_cd -= dt
+	if firing and fire_cd <= 0.0:
+		_player_fire(tgt)
+
+
+func _best_target(rng_max: float) -> Node3D:
+	var best: Node3D = null
+	var best_d := rng_max
+	for u: Node3D in units:
+		var d := (u.position - player.position).length()
+		if KINDS[u.get_meta("kind")]["r"] <= 0.0:
+			d += 25.0   # prefer real targets over walls
+		if d < best_d:
+			best_d = d
+			best = u
+	return best
+
+
+func _player_fire(tgt: Node3D) -> void:
+	var w: Dictionary = Game.WEAPONS[weapon]
+	var a: int = weapons[weapon]
+	if a == 0:
+		flash("OUT OF AMMO", 1.0)
+		weapon = "plasma"
+		_update_weapon_label()
+		return
+	fire_cd = w["rate"]
+	if a > 0:
+		weapons[weapon] = a - 1
+		_update_weapon_label()
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	var muzzle := player.position + fwd * 4.0 + Vector3.UP * 2.2
+	var aim := fwd
+	if tgt != null:
+		aim = (tgt.position + Vector3.UP * 2.0 - muzzle).normalized()
+	match weapon:
+		"lightning":
+			_lightning(muzzle, w)
+		"flame":
+			for i in 2:
+				var spread := aim.rotated(Vector3.UP, rng.randf_range(-0.12, 0.12))
+				_shot(muzzle, spread * w["speed"], w, true, null, 0.7)
+		"missile":
+			_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.4).normalized() * w["speed"], w, true, tgt)
+		_:
+			_shot(muzzle, aim * w["speed"], w, true)
+
+
+func _lightning(from: Vector3, w: Dictionary) -> void:
+	var hit: Array = []
+	var cur := from
+	for i in 4:
+		var best: Node3D = null
+		var bd := 45.0 if i == 0 else 25.0
+		for u: Node3D in units:
+			if hit.has(u):
+				continue
+			var d := (u.position - cur).length()
+			if d < bd:
+				bd = d
+				best = u
+		if best == null:
+			break
+		var to := best.position + Vector3.UP * 2.5
+		_bolt(cur, to, w["color"])
+		hit.append(best)
+		_damage(best, w["dmg"])
+		cur = to
+	if hit.is_empty():
+		_bolt(from, from + Vector3(sin(yaw), 0, cos(yaw)) * 25.0, w["color"])
+
+
+func _bolt(a: Vector3, b: Vector3, col: Color) -> void:
+	var im := ImmediateMesh.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = im
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = col
+	im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP, m)
+	var segs := 10
+	for i in segs + 1:
+		var p := a.lerp(b, float(i) / segs)
+		if i > 0 and i < segs:
+			p += Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 1.2
+		im.surface_add_vertex(p)
+	im.surface_end()
+	add_child(mi)
+	var l := OmniLight3D.new()
+	l.light_color = col
+	l.light_energy = 4.0
+	l.omni_range = 14.0
+	l.position = b
+	add_child(l)
+	get_tree().create_timer(0.12).timeout.connect(func():
+		mi.queue_free()
+		l.queue_free())
+
+
+func _shot(pos: Vector3, v: Vector3, w: Dictionary, mine: bool, homing: Node3D = null, life := 3.0) -> void:
+	var n := Node3D.new()
+	var q := MeshInstance3D.new()
+	q.mesh = _glow_quad(w["color"])
+	var s := 1.8 if w["splash"] < 10.0 else 3.5
+	q.scale = Vector3.ONE * s
+	n.add_child(q)
+	var core := MeshInstance3D.new()
+	core.mesh = _glow_quad(Color(1, 1, 1))
+	core.scale = Vector3.ONE * s * 0.45
+	n.add_child(core)
+	n.position = pos
+	add_child(n)
+	shots.append({"node": n, "v": v, "dmg": w["dmg"] * (1.0 if mine else 1.0), "splash": w["splash"], "mine": mine,
+		"life": life, "homing": homing, "col": w["color"], "freeze": w == Game.WEAPONS["freeze"]})
+
+
+func _update_shots(dt: float) -> void:
+	for s in shots.duplicate():
+		var n: Node3D = s["node"]
+		s["life"] -= dt
+		var h: Node3D = s["homing"]
+		if h != null and is_instance_valid(h) and h.is_inside_tree():
+			var want: Vector3 = (h.position + Vector3.UP * 2.0 - n.position).normalized() * s["v"].length()
+			s["v"] = s["v"].lerp(want, 1.0 - exp(-3.5 * dt))
+		n.position += s["v"] * dt
+		var hit := false
+		if s["mine"]:
+			for u: Node3D in units:
+				var r: float = maxf(KINDS[u.get_meta("kind")]["r"], 3.0)
+				var c: Vector3 = u.position + Vector3.UP * 2.0
+				if (n.position - c).length() < r:
+					hit = true
+					break
+		elif (n.position - (player.position + Vector3.UP * 1.5)).length() < 3.2:
+			hit = true
+		if n.position.y < height(n.position.x, n.position.z):
+			hit = true
+		if hit or s["life"] <= 0.0:
+			if hit:
+				_explode_shot(s)
+			shots.erase(s)
+			n.queue_free()
+
+
+func _explode_shot(s: Dictionary) -> void:
+	var p: Vector3 = s["node"].position
+	var splash: float = s["splash"]
+	_explosion(p, splash * 0.6 + 1.0, s["col"])
+	if s["mine"]:
+		for u: Node3D in units.duplicate():
+			var d := (u.position + Vector3.UP * 2.0 - p).length() - float(KINDS[u.get_meta("kind")]["r"])
+			if d < splash:
+				_damage(u, s["dmg"] * (1.0 if d < splash * 0.4 else 0.6))
+				if s["freeze"]:
+					u.set_meta("frozen", 4.0)
+		if splash > 15.0:
+			shake = 1.2
+	else:
+		_hurt_player(s["dmg"])
+
+
+func _hurt_player(d: float) -> void:
+	if done:
+		return
+	player_hp -= d
+	shake = maxf(shake, 0.35)
+	if player_hp <= 0.0:
+		player_hp = 0.0
+		_explosion(player.position, 8.0, Color(1, 0.6, 0.2))
+		player.visible = false
+		_end(false)
+
+
+func _damage(u: Node3D, d: float) -> void:
+	if not units.has(u):
+		return
+	var hp: float = u.get_meta("hp") - d
+	u.set_meta("hp", hp)
+	if hp <= 0.0:
+		_destroy(u)
+
+
+func _destroy(u: Node3D) -> void:
+	var k: Dictionary = KINDS[u.get_meta("kind")]
+	units.erase(u)
+	score += int(k["pts"])
+	var big: float = k["size"] * 0.5
+	_explosion(u.position + Vector3.UP * 2.0, big, Color(1.0, 0.55, 0.15))
+	shake = maxf(shake, clampf(big / 12.0, 0.3, 1.5))
+	if k.has("boom"):
+		# fuel tanks hurt everything near them
+		var r: float = k["boom"]
+		for o: Node3D in units.duplicate():
+			if (o.position - u.position).length() < r:
+				_damage(o, 150.0)
+		if (player.position - u.position).length() < r:
+			_hurt_player(15.0)
+	if k.has("drop"):
+		_spawn_pickup(k["drop"], Vector2(u.position.x, u.position.z) + Vector2(0, -12))
+	elif k.has("spd") and rng.randf() < 0.2:
+		_spawn_pickup("health", Vector2(u.position.x, u.position.z))
+	# leave smoking wreck for buildings, remove vehicles
+	if k.has("spd"):
+		u.queue_free()
+	else:
+		var tw := create_tween()
+		tw.tween_property(u, "position:y", u.position.y - float(u.get_child(0).get_meta("height", 10.0)) * 0.6, 1.2)
+		tw.tween_callback(func(): _smoke(u.position + Vector3.UP * 2.0))
+	if u == hq:
+		_end(true)
+	elif u.get_meta("kind") == "factory":
+		flash("FACTORY DESTROYED!", 2.0)
+
+
+func _update_units(dt: float) -> void:
+	var ppos := player.position
+	for u: Node3D in units:
+		var kind: String = u.get_meta("kind")
+		var k: Dictionary = KINDS[kind]
+		if not k.has("rng"):
+			continue
+		var fz: float = u.get_meta("frozen")
+		var slow := 1.0
+		if fz > 0.0:
+			u.set_meta("frozen", fz - dt)
+			slow = 0.3
+		var to := ppos - u.position
+		var dist := Vector2(to.x, to.z).length()
+		var spd: float = k["spd"] * slow
+		if spd > 0.0 and dist < 150.0:
+			var want := atan2(to.x, to.z)
+			if k.has("fly"):
+				want += 0.6   # helicopters circle around the player
+			u.rotation.y = lerp_angle(u.rotation.y, want, 1.0 - exp(-2.5 * dt))
+			if dist > float(k["rng"]) * 0.6 or k.has("fly"):
+				var f := Vector3(sin(u.rotation.y), 0, cos(u.rotation.y))
+				u.position += f * spd * dt
+			var gy := height(u.position.x, u.position.z) + float(k.get("fly", 0.0))
+			u.position.y = lerpf(u.position.y, gy, 1.0 - exp(-8.0 * dt))
+		elif spd == 0.0 and dist < float(k["rng"]):
+			pass
+		var cd: float = u.get_meta("cd") - dt * slow
+		if cd <= 0.0 and dist < float(k["rng"]):
+			cd = float(k["rate"]) * rng.randf_range(0.8, 1.3)
+			var muzzle := u.position + Vector3.UP * (2.5 if not k.has("fly") else 0.5)
+			var aim := (ppos + Vector3.UP * 1.5 - muzzle).normalized()
+			aim = aim.rotated(Vector3.UP, rng.randf_range(-0.06, 0.06))
+			var w := {"dmg": float(k["dmg"]) * 0.6 * diff, "splash": 2.0, "color": Color(1.0, 0.25, 0.2), "speed": 45.0}
+			if k.get("homing", false):
+				w["color"] = Color(1.0, 0.6, 0.1)
+				_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 30.0, w, false, player, 5.0)
+			else:
+				_shot(muzzle, aim * w["speed"], w, false)
+		u.set_meta("cd", cd)
+	# the factory keeps sending reinforcements
+	if is_instance_valid(factory) and units.has(factory):
+		spawn_cd -= dt
+		var mobile := units.filter(func(o): return KINDS[o.get_meta("kind")].has("spd")).size()
+		if spawn_cd <= 0.0 and mobile < 12:
+			spawn_cd = 14.0 / diff
+			var kind: String = ["scout_buggy", "enemy_tank", "scout_buggy", "missile_truck"][rng.randi() % 4]
+			_spawn(kind, Vector2(factory.position.x, factory.position.z - 16))
+
+
+func _update_pickups(dt: float) -> void:
+	for p: Node3D in pickups.duplicate():
+		p.get_child(0).position.y = 2.2 + sin(t * 3.0) * 0.4
+		if (p.position - player.position).length() < 5.0:
+			var kind: String = p.get_meta("kind")
+			if kind == "health":
+				player_hp = minf(player_max, player_hp + 40.0)
+				flash("+ REPAIR", 1.5)
+			else:
+				var w: Dictionary = Game.WEAPONS[kind]
+				weapons[kind] = maxi(int(weapons.get(kind, 0)), 0) + int(w["ammo"])
+				weapon = kind
+				_update_weapon_label()
+				flash(w["name"] + "!", 2.0)
+			pickups.erase(p)
+			p.queue_free()
+
+
+func _update_camera(dt: float) -> void:
+	var target := player.position + CAM_OFFSET
+	cam.position = cam.position.lerp(target, 1.0 - exp(-6.0 * dt)) if t > 0.1 else target
+	cam.look_at(player.position + Vector3(0, 1.5, 6.0))
+	if shake > 0.0:
+		shake = maxf(0.0, shake - dt * 2.0)
+		cam.position += Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * shake * 0.6
+
+
+# ---------------------------------------------------------------- effects
+
+func _explosion(p: Vector3, size: float, col: Color) -> void:
+	var fire := CPUParticles3D.new()
+	fire.one_shot = true
+	fire.explosiveness = 0.95
+	fire.amount = int(clampf(size * 6.0, 16, 90))
+	fire.lifetime = 0.7 + size * 0.03
+	fire.direction = Vector3.UP
+	fire.spread = 180.0
+	fire.gravity = Vector3(0, 2.0, 0)
+	fire.initial_velocity_min = size * 1.2
+	fire.initial_velocity_max = size * 2.6
+	fire.damping_min = size * 1.5
+	fire.damping_max = size * 2.5
+	fire.scale_amount_min = size * 0.35
+	fire.scale_amount_max = size * 0.75
+	var curve := Curve.new()
+	curve.add_point(Vector2(0, 0.6))
+	curve.add_point(Vector2(0.3, 1.0))
+	curve.add_point(Vector2(1, 0.0))
+	fire.scale_amount_curve = curve
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1, 1, 0.8))
+	grad.add_point(0.25, col)
+	grad.set_color(grad.get_point_count() - 1, Color(0.3, 0.1, 0.05, 0.0))
+	fire.color_ramp = grad
+	fire.mesh = _glow_quad(Color.WHITE)
+	fire.position = p
+	add_child(fire)
+	fire.emitting = true
+	var l := OmniLight3D.new()
+	l.light_color = col
+	l.light_energy = 6.0
+	l.omni_range = size * 4.0
+	l.position = p + Vector3.UP
+	add_child(l)
+	var tw := create_tween()
+	tw.tween_property(l, "light_energy", 0.0, 0.5)
+	tw.tween_callback(l.queue_free)
+	get_tree().create_timer(fire.lifetime + 0.3).timeout.connect(fire.queue_free)
+
+
+func _smoke(p: Vector3) -> void:
+	var sm := CPUParticles3D.new()
+	sm.amount = 18
+	sm.lifetime = 3.0
+	sm.direction = Vector3.UP
+	sm.spread = 12.0
+	sm.gravity = Vector3(0.6, 1.2, 0)
+	sm.initial_velocity_min = 2.0
+	sm.initial_velocity_max = 3.5
+	sm.scale_amount_min = 3.0
+	sm.scale_amount_max = 5.0
+	var grad := Gradient.new()
+	grad.set_color(0, Color(0.25, 0.22, 0.2, 0.7))
+	grad.set_color(1, Color(0.4, 0.4, 0.4, 0.0))
+	sm.color_ramp = grad
+	var q := QuadMesh.new()
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = _soft_dot()
+	q.material = m
+	sm.mesh = q
+	sm.position = p
+	add_child(sm)
+
+
+# ---------------------------------------------------------------- end of mission
+
+func _end(won: bool, quit := false) -> void:
+	if done and not quit:
+		return
+	done = true
+	firing = false
+	if quit:
+		finished.emit(false)
+		return
+	var layer := CanvasLayer.new()
+	layer.layer = 5
+	add_child(layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(dim)
+	var box := VBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", 20)
+	layer.add_child(box)
+	var M = preload("res://scripts/main.gd")
+	box.add_child(M._label("MISSION COMPLETE!" if won else "TANK DESTROYED", 64, Color(0.4, 1, 0.5) if won else Color(1, 0.4, 0.3)))
+	box.add_child(M._label("Score: %d" % score, 34, Color(1, 0.9, 0.4)))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 24)
+	box.add_child(row)
+	var go := M.make_button("NEXT MISSION" if won else "MENU", func(): finished.emit(won), Color(0.2, 0.65, 0.25))
+	go.custom_minimum_size = Vector2(300, 80)
+	row.add_child(go)
+	if won and not Game.rated and Game.rate_asks < 3:
+		Game.rate_asks += 1
+		Game.save_data()
+		box.add_child(M._label("Enjoying Hover Strike? Please rate us on Google Play!", 24, Color(0.9, 0.9, 1)))
+		var rate := M.make_button("RATE NOW ★", Game.open_store_page, Color(0.95, 0.6, 0.1))
+		rate.custom_minimum_size = Vector2(260, 70)
+		var c := CenterContainer.new()
+		c.add_child(rate)
+		box.add_child(c)
