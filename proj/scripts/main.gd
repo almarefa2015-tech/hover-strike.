@@ -45,14 +45,14 @@ func show_menu() -> void:
 	box.anchor_right = 1.0
 	box.anchor_bottom = 1.0
 	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	box.add_theme_constant_override("separation", 14)
+	box.add_theme_constant_override("separation", 6)
 	menu.add_child(box)
 	if ResourceLoader.exists("res://ui/logo.png"):
 		var logo := TextureRect.new()
 		logo.texture = load("res://ui/logo.png")
 		logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		logo.custom_minimum_size = Vector2(0, 170)
+		logo.custom_minimum_size = Vector2(0, 160)
 		box.add_child(logo)
 	else:
 		var t := _label("NAUGHTY TANK", 74, Color(0.35, 0.95, 0.3))
@@ -63,9 +63,9 @@ func show_menu() -> void:
 	st.add_theme_color_override("font_outline_color", Color(0.45, 0.2, 0.0))
 	st.add_theme_constant_override("outline_size", 10)
 	box.add_child(st)
-	box.add_child(_img_button("res://ui/btn_play.png", 380, start_mission))
-	box.add_child(_img_button("res://ui/btn_settings.png", 300, _show_settings))
-	box.add_child(_img_button("res://ui/btn_help.png", 300, _show_help))
+	box.add_child(_img_button("res://ui/btn_play.png", 290, start_mission))
+	box.add_child(_img_button("res://ui/btn_settings.png", 230, _show_settings))
+	box.add_child(_img_button("res://ui/btn_help.png", 230, _show_help))
 	var studio := _label("Nile Safe Studio", 18, Color(1, 1, 1, 0.9))
 	studio.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.4))
 	box.add_child(studio)
