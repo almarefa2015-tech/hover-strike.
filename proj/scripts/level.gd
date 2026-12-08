@@ -35,6 +35,7 @@ var player_max := 150.0
 var yaw := 0.0
 var vel := Vector3.ZERO
 var units: Array = []       # Array of Node3D with meta data (enemies + buildings)
+var props: Array = []       # indestructible city buildings: meta "half" (Vector2) and "h" (height)
 var shots: Array = []       # Array of Dictionary
 var pickups: Array = []     # Array of Node3D
 var weapons := {}           # name -> ammo (-1 unlimited)
@@ -77,6 +78,7 @@ func _ready() -> void:
 	_build_world()
 	_build_player()
 	_build_base()
+	_build_city()
 	_build_hud()
 	weapons = {"plasma": -1, "missile": 12}
 	_update_weapon_label()
@@ -85,14 +87,8 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- world
 
-func height(x: float, z: float) -> float:
-	var h := noise.get_noise_2d(x, z) * 9.0
-	# flatten the enemy base and the start area
-	var base_d := Vector2(x, z - 110.0).length()
-	var start_d := Vector2(x, z + 150.0).length()
-	h *= clampf((base_d - 55.0) / 40.0, 0.0, 1.0)
-	h *= clampf((start_d - 15.0) / 30.0, 0.0, 1.0)
-	return h
+func height(_x: float, _z: float) -> float:
+	return 0.0
 
 
 func _build_world() -> void:
@@ -125,33 +121,7 @@ func _build_world() -> void:
 	sun.directional_shadow_max_distance = 120.0
 	add_child(sun)
 
-	# terrain mesh with vertex colours (grass / dirt / rock by height and slope)
-	var n := 110
-	var size := MAP * 2.0 + 120.0
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var step := size / n
-	var h0 := -size * 0.5
-	for i in n:
-		for j in n:
-			var x0 := h0 + i * step
-			var z0 := h0 + j * step
-			var quad := [Vector2(x0, z0), Vector2(x0 + step, z0), Vector2(x0 + step, z0 + step), Vector2(x0, z0 + step)]
-			for idx in [0, 1, 2, 0, 2, 3]:
-				var p: Vector2 = quad[idx]
-				var y := height(p.x, p.y)
-				var nx := height(p.x - 1.0, p.y) - height(p.x + 1.0, p.y)
-				var nz := height(p.x, p.y - 1.0) - height(p.x, p.y + 1.0)
-				st.set_normal(Vector3(nx, 2.0, nz).normalized())
-				st.set_color(_ground_color(p.x, p.y, y))
-				st.add_vertex(Vector3(p.x, y, p.y))
-	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.95
-	mi.material_override = mat
-	add_child(mi)
+	_build_city_ground()
 
 	cam = Camera3D.new()
 	cam.fov = 55.0
@@ -202,7 +172,7 @@ func _build_player() -> void:
 	jets.mesh = _glow_quad(Color(0.4, 0.8, 1.0))
 	jets.position = Vector3(0, 0.6, 0)
 	player.add_child(jets)
-	player.position = Vector3(0, height(0, -150), -150)
+	player.position = Vector3(-20, 0, -170)
 	add_child(player)
 
 
@@ -290,11 +260,11 @@ func _build_base() -> void:
 		var p := Vector2(rng.randf_range(-120, 120), rng.randf_range(-60, 70))
 		_spawn(d, p)
 	# weapon pickups along the way
-	_spawn_pickup("freeze", Vector2(-70, -90))
-	_spawn_pickup("flame", Vector2(80, -60))
-	_spawn_pickup("lightning", Vector2(-100, 20))
-	_spawn_pickup("mega", Vector2(110, 40))
-	_spawn_pickup("health", Vector2(0, -40))
+	_spawn_pickup("freeze", Vector2(-80, -110))
+	_spawn_pickup("flame", Vector2(40, -60))
+	_spawn_pickup("lightning", Vector2(-140, 20))
+	_spawn_pickup("mega", Vector2(100, -20))
+	_spawn_pickup("health", Vector2(-20, -40))
 
 
 func _spawn_pickup(kind: String, pos: Vector2) -> void:
@@ -548,6 +518,9 @@ func _update_player(dt: float) -> void:
 			var push := d.normalized() * minr
 			np.x = u.position.x + push.x
 			np.z = u.position.z + push.y
+	var pp := _push_props(Vector2(np.x, np.z), 3.0)
+	np.x = pp.x
+	np.z = pp.y
 	var hover := 1.2 + sin(t * 3.0) * 0.15
 	np.y = lerpf(player.position.y, height(np.x, np.z) + hover, 1.0 - exp(-10.0 * dt))
 	player.position = np
@@ -685,6 +658,8 @@ func _is_cover(u: Node3D) -> bool:
 
 ## True if nothing solid stands between a and b (2D check against building circles).
 func _clear_line(a: Vector3, b: Vector3, ignore: Node3D = null) -> bool:
+	if _props_block(a, b):
+		return false
 	var a2 := Vector2(a.x, a.z)
 	var b2 := Vector2(b.x, b.z)
 	for u: Node3D in units:
@@ -726,6 +701,9 @@ func _update_shots(dt: float) -> void:
 						break
 		if n.position.y < height(n.position.x, n.position.z):
 			hit = true
+		elif not hit and _inside_prop(n.position):
+			hit = true
+			s["blocked"] = true
 		if hit or s["life"] <= 0.0:
 			if hit:
 				_explode_shot(s)
@@ -826,6 +804,10 @@ func _update_units(dt: float) -> void:
 			if dist > float(k["rng"]) * 0.6 or k.has("fly"):
 				var f := Vector3(sin(u.rotation.y), 0, cos(u.rotation.y))
 				u.position += f * spd * dt
+				if not k.has("fly"):
+					var up := _push_props(Vector2(u.position.x, u.position.z), float(k["r"]))
+					u.position.x = up.x
+					u.position.z = up.y
 			var gy := height(u.position.x, u.position.z) + float(k.get("fly", 0.0))
 			u.position.y = lerpf(u.position.y, gy, 1.0 - exp(-8.0 * dt))
 		elif spd == 0.0 and dist < float(k["rng"]):
@@ -992,3 +974,145 @@ func _end(won: bool, quit := false) -> void:
 		var c := CenterContainer.new()
 		c.add_child(rate)
 		box.add_child(c)
+
+
+# ---------------------------------------------------------------- city
+
+const ROAD_W := 14.0
+const ROADS := [-200.0, -140.0, -80.0, -20.0, 40.0, 100.0, 160.0]
+## city buildings: model size (largest side, metres) and whether it fills a whole block
+const CITY := {
+	"skyscraper": {"size": 24.0, "big": true}, "apartment": {"size": 26.0, "big": true},
+	"hospital": {"size": 32.0, "big": true}, "garage": {"size": 28.0, "big": true},
+	"shops": {"size": 22.0, "big": false}, "house": {"size": 16.0, "big": false},
+	"gas_station": {"size": 20.0, "big": false}, "ruin": {"size": 18.0, "big": false},
+	"water_tower": {"size": 11.0, "big": false},
+}
+
+
+func _tex_mat(path: String, tile: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = load(path)
+	m.uv1_scale = Vector3(tile, tile, 1)
+	m.roughness = 0.95
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	return m
+
+
+func _build_city_ground() -> void:
+	var size := MAP * 2.0 + 160.0
+	var g := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(size, size)
+	pm.material = _tex_mat("res://textures/sidewalk.jpg", size / 10.0)
+	g.mesh = pm
+	add_child(g)
+	# military concrete under the enemy base
+	var b := MeshInstance3D.new()
+	var bm := PlaneMesh.new()
+	bm.size = Vector2(150, 145)
+	bm.material = _tex_mat("res://textures/concrete.jpg", 6.0)
+	b.mesh = bm
+	b.position = Vector3(0, 0.02, 112.5)
+	add_child(b)
+	var am := _tex_mat("res://textures/asphalt.jpg", 1.0)
+	for r in ROADS:
+		for vertical in [true, false]:
+			var mi := MeshInstance3D.new()
+			var rp := PlaneMesh.new()
+			rp.size = Vector2(ROAD_W, size) if vertical else Vector2(size, ROAD_W)
+			var m: StandardMaterial3D = am.duplicate()
+			m.uv1_scale = Vector3(1, size / ROAD_W, 1) if vertical else Vector3(size / ROAD_W, 1, 1)
+			rp.material = m
+			mi.mesh = rp
+			mi.position = Vector3(r, 0.03 if vertical else 0.04, 0) if vertical else Vector3(0, 0.04, r)
+			add_child(mi)
+
+
+func _in_base(x: float, z: float) -> bool:
+	return absf(x) < 75.0 and z > 40.0 and z < 185.0
+
+
+func _build_city() -> void:
+	var avail_big: Array = []
+	var avail_small: Array = []
+	for k in CITY:
+		if ResourceLoader.exists("res://models/%s.glb" % k):
+			(avail_big if CITY[k]["big"] else avail_small).append(k)
+	if avail_big.is_empty() and avail_small.is_empty():
+		return
+	for i in ROADS.size() - 1:
+		for j in ROADS.size() - 1:
+			var x0: float = ROADS[i] + ROAD_W * 0.5 + 3.0
+			var x1: float = ROADS[i + 1] - ROAD_W * 0.5 - 3.0
+			var z0: float = ROADS[j] + ROAD_W * 0.5 + 3.0
+			var z1: float = ROADS[j + 1] - ROAD_W * 0.5 - 3.0
+			var c := Vector2((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+			if _in_base(c.x, c.y) or c.distance_to(Vector2(-50, -170)) < 30.0:
+				continue
+			var face: float = [0.0, PI * 0.5, PI, PI * 1.5][rng.randi() % 4]
+			if not avail_big.is_empty() and (avail_small.is_empty() or rng.randf() < 0.45):
+				_prop(avail_big[rng.randi() % avail_big.size()], c, face)
+			elif not avail_small.is_empty():
+				var w := (x1 - x0) * 0.25
+				_prop(avail_small[rng.randi() % avail_small.size()], c + Vector2(-w, -w), face)
+				_prop(avail_small[rng.randi() % avail_small.size()], c + Vector2(w, w), face + PI)
+	# street barricades = cover in the middle of the roads
+	if ResourceLoader.exists("res://models/wreck.glb"):
+		for n in 14:
+			var r: float = ROADS[rng.randi() % ROADS.size()]
+			var along := rng.randf_range(-180.0, 180.0)
+			var p := Vector2(r, along) if rng.randf() < 0.5 else Vector2(along, r)
+			if not _in_base(p.x, p.y) and p.distance_to(Vector2(-20, -170)) > 40.0:
+				_prop("wreck", p, rng.randf() * TAU, 10.0)
+
+
+func _prop(kind: String, pos: Vector2, face: float, size := -1.0) -> void:
+	var sz: float = size if size > 0.0 else float(CITY[kind]["size"])
+	var holder := Game.make_model(kind, sz)
+	holder.position = Vector3(pos.x, 0, pos.y)
+	# keep buildings axis aligned so the collision box matches
+	face = snappedf(face, PI * 0.5)
+	holder.rotation.y = face
+	var half: Vector2 = holder.get_meta("half")
+	if absi(int(round(face / (PI * 0.5)))) % 2 == 1:
+		half = Vector2(half.y, half.x)
+	holder.set_meta("half", half * 0.92)
+	holder.set_meta("h", float(holder.get_meta("height")))
+	add_child(holder)
+	props.append(holder)
+
+
+## Pushes a 2D point (with radius r) out of every city building. Returns the new point.
+func _push_props(p: Vector2, r: float) -> Vector2:
+	for pr: Node3D in props:
+		var half: Vector2 = pr.get_meta("half")
+		var c := Vector2(pr.position.x, pr.position.z)
+		var d := p - c
+		var ox := half.x + r - absf(d.x)
+		var oz := half.y + r - absf(d.y)
+		if ox > 0.0 and oz > 0.0:
+			if ox < oz:
+				p.x += ox * signf(d.x if d.x != 0.0 else 1.0)
+			else:
+				p.y += oz * signf(d.y if d.y != 0.0 else 1.0)
+	return p
+
+
+func _inside_prop(p: Vector3) -> bool:
+	for pr: Node3D in props:
+		var half: Vector2 = pr.get_meta("half")
+		if absf(p.x - pr.position.x) < half.x and absf(p.z - pr.position.z) < half.y and p.y < float(pr.get_meta("h")):
+			return true
+	return false
+
+
+func _props_block(a: Vector3, b: Vector3) -> bool:
+	var dist := Vector2(b.x - a.x, b.z - a.z).length()
+	var steps := int(dist / 3.0)
+	for i in range(1, steps):
+		var p := a.lerp(b, float(i) / steps)
+		p.y = 2.0
+		if _inside_prop(p):
+			return true
+	return false

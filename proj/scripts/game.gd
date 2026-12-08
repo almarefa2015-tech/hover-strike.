@@ -80,4 +80,5 @@ func make_model(name: String, size: float) -> Node3D:
 	var c := aabb.get_center()
 	m.position = Vector3(-c.x * s, -aabb.position.y * s, -c.z * s)
 	holder.set_meta("height", aabb.size.y * s)
+	holder.set_meta("half", Vector2(aabb.size.x, aabb.size.z) * s * 0.5)
 	return holder
