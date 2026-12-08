@@ -66,6 +66,12 @@ var joy_touch := -1
 var joy_vec := Vector2.ZERO
 var fire_touch := -1
 var btn_fire: Control
+var aim_base: Control
+var aim_knob: Control
+var aim_touch := -1
+var aim_vec := Vector2.ZERO
+var crosshair: Node3D
+var cross_mat: StandardMaterial3D
 
 var glow_mats := {}
 
@@ -379,7 +385,7 @@ func _build_hud() -> void:
 	hud.add_child(back)
 
 	# virtual joystick (left) and fire / weapon buttons (right)
-	joy_base = _circle(190.0, Color(1, 1, 1, 0.12))
+	joy_base = _circle(190.0, Color(0, 0, 0, 0.3))
 	joy_base.anchor_top = 1.0
 	joy_base.anchor_bottom = 1.0
 	joy_base.offset_left = 50
@@ -387,25 +393,51 @@ func _build_hud() -> void:
 	joy_base.offset_top = -250
 	joy_base.offset_bottom = -60
 	hud.add_child(joy_base)
-	joy_knob = _circle(80.0, Color(1, 1, 1, 0.35))
+	joy_knob = _circle(80.0, Color(1, 1, 1, 0.6))
 	joy_knob.position = Vector2(55, 55)
 	joy_base.add_child(joy_knob)
 
-	btn_fire = _circle(170.0, Color(1.0, 0.3, 0.2, 0.45))
+	# right stick: turn the tank / aim. Pushing it far also fires.
+	aim_base = _circle(190.0, Color(0.3, 0, 0, 0.3))
+	aim_base.anchor_left = 1.0
+	aim_base.anchor_right = 1.0
+	aim_base.anchor_top = 1.0
+	aim_base.anchor_bottom = 1.0
+	aim_base.offset_left = -240
+	aim_base.offset_right = -50
+	aim_base.offset_top = -250
+	aim_base.offset_bottom = -60
+	hud.add_child(aim_base)
+	aim_knob = _circle(80.0, Color(1.0, 0.4, 0.3, 0.55))
+	aim_knob.position = Vector2(55, 55)
+	aim_base.add_child(aim_knob)
+	# fire button above the aim stick (fire without turning)
+	btn_fire = _circle(110.0, Color(1.0, 0.3, 0.2, 0.5))
 	btn_fire.anchor_left = 1.0
 	btn_fire.anchor_right = 1.0
 	btn_fire.anchor_top = 1.0
 	btn_fire.anchor_bottom = 1.0
-	btn_fire.offset_left = -220
-	btn_fire.offset_right = -50
-	btn_fire.offset_top = -230
-	btn_fire.offset_bottom = -60
+	btn_fire.offset_left = -200
+	btn_fire.offset_right = -90
+	btn_fire.offset_top = -390
+	btn_fire.offset_bottom = -280
 	hud.add_child(btn_fire)
-	var fl := _hud_label("FIRE", 34, Color.WHITE)
-	fl.size = Vector2(170, 170)
+	var fl := _hud_label("FIRE", 26, Color.WHITE)
+	fl.size = Vector2(110, 110)
 	fl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	fl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	btn_fire.add_child(fl)
+	var hint_l := _hud_label("MOVE", 18, Color(1, 1, 1, 0.7))
+	hint_l.position = Vector2(0, -26)
+	hint_l.size = Vector2(190, 24)
+	hint_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	joy_base.add_child(hint_l)
+	var hint_r := _hud_label("AIM", 18, Color(1, 1, 1, 0.7))
+	hint_r.position = Vector2(0, -26)
+	hint_r.size = Vector2(190, 24)
+	hint_r.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	aim_base.add_child(hint_r)
+	_build_crosshair()
 
 	# weapon bar: every weapon, lit when the player has ammo for it
 	var bar := HBoxContainer.new()
@@ -467,20 +499,28 @@ func _circle(d: float, col: Color) -> Panel:
 
 
 func _input(event: InputEvent) -> void:
+	var w := get_viewport().get_visible_rect().size.x
 	if event is InputEventScreenTouch:
 		var e := event as InputEventScreenTouch
 		if e.pressed:
-			if Rect2(btn_fire.global_position, btn_fire.size).grow(30).has_point(e.position):
+			if Rect2(btn_fire.global_position, btn_fire.size).grow(25).has_point(e.position):
 				fire_touch = e.index
 				firing = true
-			elif e.position.x < get_viewport().get_visible_rect().size.x * 0.45 and e.position.y > 120:
+			elif e.position.y > 120 and e.position.x < w * 0.4:
 				joy_touch = e.index
 				_update_joy(e.position)
+			elif e.position.y > 120 and e.position.x > w * 0.6:
+				aim_touch = e.index
+				_update_aim(e.position)
 		else:
 			if e.index == joy_touch:
 				joy_touch = -1
 				joy_vec = Vector2.ZERO
 				joy_knob.position = Vector2(55, 55)
+			if e.index == aim_touch:
+				aim_touch = -1
+				aim_vec = Vector2.ZERO
+				aim_knob.position = Vector2(55, 55)
 			if e.index == fire_touch:
 				fire_touch = -1
 				firing = false
@@ -488,6 +528,8 @@ func _input(event: InputEvent) -> void:
 		var d := event as InputEventScreenDrag
 		if d.index == joy_touch:
 			_update_joy(d.position)
+		elif d.index == aim_touch:
+			_update_aim(d.position)
 
 
 func _update_joy(p: Vector2) -> void:
@@ -497,6 +539,48 @@ func _update_joy(p: Vector2) -> void:
 		v = v.normalized()
 	joy_vec = v
 	joy_knob.position = Vector2(55, 55) + v * 70.0
+
+
+func _update_aim(p: Vector2) -> void:
+	var c := aim_base.global_position + aim_base.size * 0.5
+	var v := (p - c) / 95.0
+	if v.length() > 1.0:
+		v = v.normalized()
+	aim_vec = v
+	aim_knob.position = Vector2(55, 55) + v * 70.0
+
+
+func _build_crosshair() -> void:
+	crosshair = Node3D.new()
+	cross_mat = StandardMaterial3D.new()
+	cross_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	cross_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	cross_mat.no_depth_test = true
+	cross_mat.albedo_color = Color(0.3, 1.0, 0.4, 0.9)
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES, cross_mat)
+	# ring
+	var segs := 40
+	for i in segs:
+		var a0 := TAU * i / segs
+		var a1 := TAU * (i + 1) / segs
+		var p0 := Vector3(cos(a0), 0, sin(a0))
+		var p1 := Vector3(cos(a1), 0, sin(a1))
+		im.surface_add_vertex(p0 * 1.7); im.surface_add_vertex(p0 * 2.0); im.surface_add_vertex(p1 * 2.0)
+		im.surface_add_vertex(p0 * 1.7); im.surface_add_vertex(p1 * 2.0); im.surface_add_vertex(p1 * 1.7)
+	# four ticks
+	for d in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]:
+		var side: Vector3 = Vector3(-d.z, 0, d.x) * 0.15
+		var a: Vector3 = d * 0.6
+		var b: Vector3 = d * 2.6
+		im.surface_add_vertex(a - side); im.surface_add_vertex(b - side); im.surface_add_vertex(b + side)
+		im.surface_add_vertex(a - side); im.surface_add_vertex(b + side); im.surface_add_vertex(a + side)
+	im.surface_end()
+	var mi := MeshInstance3D.new()
+	mi.mesh = im
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	crosshair.add_child(mi)
+	add_child(crosshair)
 
 
 func flash(txt: String, dur := 2.0) -> void:
@@ -582,20 +666,64 @@ func _update_player(dt: float) -> void:
 	var hover := 1.2 + sin(t * 3.0) * 0.15
 	np.y = lerpf(player.position.y, height(np.x, np.z) + hover, 1.0 - exp(-10.0 * dt))
 	player.position = np
-	# face the target if there is one, otherwise the movement direction
-	var tgt := _best_target(70.0)
+	# right stick turns the tank; otherwise keep the current heading
 	var want := yaw
-	if tgt != null:
-		var d := tgt.global_position - player.position
-		want = atan2(d.x, d.z)
-	elif vel.length() > 2.0:
-		want = atan2(vel.x, vel.z)
-	yaw = lerp_angle(yaw, want, 1.0 - exp(-7.0 * dt))
+	if aim_vec.length() > 0.2:
+		want = atan2(-aim_vec.x, -aim_vec.y)
+	var kaim := Input.get_axis("ui_page_down", "ui_page_up")
+	if kaim != 0.0:
+		want = yaw + kaim * 3.0 * dt
+	yaw = lerp_angle(yaw, want, 1.0 - exp(-9.0 * dt))
+	var tgt := _aim_target()
+	_update_crosshair(tgt)
 	player.rotation.y = yaw
 	player.get_node("Model").rotation.z = clampf(-vel.dot(player.basis.x) * 0.012, -0.2, 0.2)
 	fire_cd -= dt
-	if firing and fire_cd <= 0.0:
+	if (firing or aim_vec.length() > 0.75) and fire_cd <= 0.0:
 		_player_fire(tgt)
+
+
+## Target closest to where the barrel points (small aim-assist cone).
+func _aim_target() -> Node3D:
+	var fwd := Vector2(sin(yaw), cos(yaw))
+	var best: Node3D = null
+	var best_score := 1e9
+	for u: Node3D in units:
+		var d := Vector2(u.position.x - player.position.x, u.position.z - player.position.z)
+		var dist := d.length()
+		if dist > 75.0 or dist < 0.1:
+			continue
+		var ang := absf(fwd.angle_to(d / dist))
+		if ang > 0.2:
+			continue
+		var score := ang * 60.0 + dist
+		if score < best_score and _clear_line(player.position + Vector3.UP * 2.0, u.position + Vector3.UP * 2.0, u):
+			best_score = score
+			best = u
+	return best
+
+
+func _update_crosshair(tgt: Node3D) -> void:
+	var p: Vector3
+	if tgt != null:
+		p = tgt.position
+		cross_mat.albedo_color = Color(1.0, 0.25, 0.2, 0.95)
+		crosshair.scale = Vector3.ONE * (1.6 + 0.1 * sin(t * 10.0))
+	else:
+		var fwd := Vector3(sin(yaw), 0, cos(yaw))
+		var dist := 30.0
+		# stop at the first building in the way
+		for i in range(4, 31, 2):
+			var q := player.position + fwd * float(i)
+			q.y = 2.0
+			if _inside_prop(q):
+				dist = float(i)
+				break
+		p = player.position + fwd * dist
+		cross_mat.albedo_color = Color(0.3, 1.0, 0.4, 0.85)
+		crosshair.scale = Vector3.ONE * 1.2
+	crosshair.position = Vector3(p.x, 0.3, p.z)
+	crosshair.rotation.y = t * 0.8
 
 
 func _best_target(rng_max: float) -> Node3D:
