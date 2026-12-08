@@ -723,11 +723,12 @@ func _aim_target() -> Node3D:
 		var dist := d.length()
 		if dist > 75.0 or dist < 0.1:
 			continue
+		var flying: bool = KINDS[u.get_meta("kind")].has("fly")
 		var ang := absf(fwd.angle_to(d / dist))
-		if ang > 0.2:
+		if ang > (0.35 if flying else 0.2):
 			continue
 		var score := ang * 60.0 + dist
-		if score < best_score and _clear_line(player.position + Vector3.UP * 2.0, u.position + Vector3.UP * 2.0, u):
+		if score < best_score and (flying or _clear_line(player.position + Vector3.UP * 2.0, u.position + Vector3.UP * 2.0, u)):
 			best_score = score
 			best = u
 	return best
