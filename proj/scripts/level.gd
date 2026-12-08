@@ -670,7 +670,9 @@ func _update_player(dt: float) -> void:
 	var spd := 22.0
 	if slow_t > 0.0:
 		slow_t -= dt
-		spd = 8.0
+		spd = 0.0
+		if slow_t <= 0.0:
+			_set_ice(player, false)
 	if burn_t > 0.0:
 		burn_t -= dt
 		_hurt_player(4.0 * dt)
@@ -709,7 +711,9 @@ func _update_player(dt: float) -> void:
 	player.rotation.y = yaw
 	player.get_node("Model").rotation.z = clampf(-vel.dot(player.basis.x) * 0.012, -0.2, 0.2)
 	fire_cd -= dt
-	if (firing or aim_vec.length() > 0.75) and fire_cd <= 0.0:
+	var shooting := firing or aim_vec.length() > 0.75
+	_flamethrower(shooting and weapon == "napalm" and int(weapons.get("napalm", 0)) != 0 and not done)
+	if shooting and fire_cd <= 0.0:
 		_player_fire(tgt)
 
 
@@ -825,34 +829,233 @@ func _lightning(from: Vector3, w: Dictionary) -> void:
 
 
 func _bolt(a: Vector3, b: Vector3, col: Color) -> void:
-	var im := ImmediateMesh.new()
-	var mi := MeshInstance3D.new()
-	mi.mesh = im
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.albedo_color = col
-	im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP, m)
-	var segs := 10
+	# glowing jagged ribbon (core + glow) with branches, flickers twice
+	for flick in 3:
+		var im := ImmediateMesh.new()
+		var mi := MeshInstance3D.new()
+		mi.mesh = im
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var glow := StandardMaterial3D.new()
+		glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		glow.cull_mode = BaseMaterial3D.CULL_DISABLED
+		glow.albedo_color = Color(col.r, col.g, col.b, 0.55)
+		var core := glow.duplicate()
+		core.albedo_color = Color(1, 1, 1, 1)
+		var pts := _bolt_points(a, b, 12, 1.4)
+		_ribbon(im, pts, 0.9, glow)
+		_ribbon(im, pts, 0.22, core)
+		for br in 2:
+			var i0 := rng.randi_range(2, pts.size() - 3)
+			var end: Vector3 = pts[i0] + Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.3, 1), rng.randf_range(-1, 1)).normalized() * rng.randf_range(3.0, 6.0)
+			var bp := _bolt_points(pts[i0], end, 5, 0.8)
+			_ribbon(im, bp, 0.45, glow)
+			_ribbon(im, bp, 0.1, core)
+		add_child(mi)
+		var t0 := 0.05 * flick
+		get_tree().create_timer(t0 + 0.07).timeout.connect(mi.queue_free)
+		if flick > 0:
+			mi.visible = false
+			get_tree().create_timer(t0).timeout.connect(func(): if is_instance_valid(mi): mi.visible = true)
+	var l := OmniLight3D.new()
+	l.light_color = col
+	l.light_energy = 6.0
+	l.omni_range = 16.0
+	l.position = b
+	add_child(l)
+	get_tree().create_timer(0.2).timeout.connect(l.queue_free)
+	_sparks(b, col)
+
+
+func _bolt_points(a: Vector3, b: Vector3, segs: int, jag: float) -> Array:
+	var pts := []
 	for i in segs + 1:
 		var p := a.lerp(b, float(i) / segs)
 		if i > 0 and i < segs:
-			p += Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 1.2
-		im.surface_add_vertex(p)
+			p += Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * jag
+		pts.append(p)
+	return pts
+
+
+func _ribbon(im: ImmediateMesh, pts: Array, width: float, mat: Material) -> void:
+	var camp := cam.global_position
+	im.surface_begin(Mesh.PRIMITIVE_TRIANGLES, mat)
+	for i in pts.size() - 1:
+		var p0: Vector3 = pts[i]
+		var p1: Vector3 = pts[i + 1]
+		var side := (p1 - p0).cross(camp - p0).normalized() * width * 0.5
+		im.surface_add_vertex(p0 - side); im.surface_add_vertex(p0 + side); im.surface_add_vertex(p1 + side)
+		im.surface_add_vertex(p0 - side); im.surface_add_vertex(p1 + side); im.surface_add_vertex(p1 - side)
 	im.surface_end()
-	add_child(mi)
-	var l := OmniLight3D.new()
-	l.light_color = col
-	l.light_energy = 4.0
-	l.omni_range = 14.0
-	l.position = b
-	add_child(l)
-	get_tree().create_timer(0.12).timeout.connect(func():
-		mi.queue_free()
-		l.queue_free())
+
+
+func _sparks(p: Vector3, col: Color) -> void:
+	var sp := CPUParticles3D.new()
+	sp.one_shot = true
+	sp.explosiveness = 1.0
+	sp.amount = 24
+	sp.lifetime = 0.5
+	sp.spread = 180.0
+	sp.initial_velocity_min = 6.0
+	sp.initial_velocity_max = 14.0
+	sp.gravity = Vector3(0, -20, 0)
+	sp.scale_amount_min = 0.2
+	sp.scale_amount_max = 0.4
+	sp.mesh = _glow_quad(col.lightened(0.4))
+	sp.position = p
+	add_child(sp)
+	sp.emitting = true
+	get_tree().create_timer(1.0).timeout.connect(sp.queue_free)
+
+
+## Flame stream from the barrel while napalm is firing.
+var flame: CPUParticles3D
+func _flamethrower(on: bool) -> void:
+	if flame == null:
+		flame = CPUParticles3D.new()
+		flame.amount = 140
+		flame.lifetime = 0.75
+		flame.local_coords = false
+		flame.direction = Vector3(0, 0.05, 1)
+		flame.spread = 9.0
+		flame.gravity = Vector3(0, 4.0, 0)
+		flame.initial_velocity_min = 30.0
+		flame.initial_velocity_max = 40.0
+		flame.damping_min = 12.0
+		flame.damping_max = 22.0
+		flame.scale_amount_min = 1.0
+		flame.scale_amount_max = 1.8
+		var curve := Curve.new()
+		curve.add_point(Vector2(0, 0.3))
+		curve.add_point(Vector2(0.5, 1.6))
+		curve.add_point(Vector2(1, 2.4))
+		flame.scale_amount_curve = curve
+		var grad := Gradient.new()
+		grad.set_color(0, Color(1, 1, 0.8, 1))
+		grad.add_point(0.15, Color(1.0, 0.85, 0.2, 1))
+		grad.add_point(0.45, Color(1.0, 0.35, 0.05, 0.9))
+		grad.add_point(0.75, Color(0.6, 0.1, 0.02, 0.5))
+		grad.set_color(grad.get_point_count() - 1, Color(0.15, 0.1, 0.1, 0.0))
+		flame.color_ramp = grad
+		flame.mesh = _glow_quad(Color.WHITE)
+		flame.position = Vector3(0, 2.2, 4.0)
+		player.add_child(flame)
+		var fl := OmniLight3D.new()
+		fl.name = "FlameLight"
+		fl.light_color = Color(1.0, 0.5, 0.1)
+		fl.light_energy = 0.0
+		fl.omni_range = 18.0
+		fl.position = Vector3(0, 2.5, 8.0)
+		player.add_child(fl)
+	flame.emitting = on
+	(player.get_node("FlameLight") as OmniLight3D).light_energy = 5.0 if on else 0.0
+
+
+func _fire_burst(p: Vector3) -> void:
+	var f := CPUParticles3D.new()
+	f.one_shot = true
+	f.explosiveness = 0.7
+	f.amount = 14
+	f.lifetime = 1.0
+	f.direction = Vector3.UP
+	f.spread = 40.0
+	f.initial_velocity_min = 2.0
+	f.initial_velocity_max = 5.0
+	f.gravity = Vector3(0, 3, 0)
+	f.scale_amount_min = 1.2
+	f.scale_amount_max = 2.4
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1, 0.9, 0.4, 1))
+	grad.add_point(0.4, Color(1, 0.4, 0.05, 0.8))
+	grad.set_color(grad.get_point_count() - 1, Color(0.2, 0.1, 0.1, 0))
+	f.color_ramp = grad
+	f.mesh = _glow_quad(Color.WHITE)
+	f.position = p
+	add_child(f)
+	f.emitting = true
+	get_tree().create_timer(1.5).timeout.connect(f.queue_free)
+
+
+func _ice_burst(p: Vector3) -> void:
+	var f := CPUParticles3D.new()
+	f.one_shot = true
+	f.explosiveness = 1.0
+	f.amount = 30
+	f.lifetime = 0.9
+	f.spread = 180.0
+	f.initial_velocity_min = 4.0
+	f.initial_velocity_max = 10.0
+	f.gravity = Vector3(0, -8, 0)
+	f.scale_amount_min = 0.3
+	f.scale_amount_max = 0.8
+	f.mesh = _glow_quad(Color(0.7, 0.95, 1.0))
+	f.position = p
+	add_child(f)
+	f.emitting = true
+	get_tree().create_timer(1.3).timeout.connect(f.queue_free)
+
+
+var _ice_mat: StandardMaterial3D
+func _set_ice(u: Node3D, on: bool) -> void:
+	if _ice_mat == null:
+		_ice_mat = StandardMaterial3D.new()
+		_ice_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ice_mat.albedo_color = Color(0.75, 0.92, 1.0, 0.6)
+		_ice_mat.emission_enabled = true
+		_ice_mat.emission = Color(0.4, 0.8, 1.0)
+		_ice_mat.emission_energy_multiplier = 0.6
+		_ice_mat.metallic = 0.3
+		_ice_mat.roughness = 0.1
+		_ice_mat.rim_enabled = true
+		_ice_mat.rim = 1.0
+	for mi in u.find_children("*", "MeshInstance3D", true, false):
+		if mi.get_parent() is CPUParticles3D:
+			continue
+		(mi as MeshInstance3D).material_overlay = _ice_mat if on else null
+	var old := u.get_node_or_null("IceFx")
+	if old:
+		old.queue_free()
+	if on:
+		var sn := CPUParticles3D.new()
+		sn.name = "IceFx"
+		sn.amount = 16
+		sn.lifetime = 1.2
+		sn.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		sn.emission_box_extents = Vector3(2.5, 1.5, 3.0)
+		sn.direction = Vector3.UP
+		sn.spread = 30.0
+		sn.gravity = Vector3(0, 0.5, 0)
+		sn.initial_velocity_min = 0.3
+		sn.initial_velocity_max = 1.0
+		sn.scale_amount_min = 0.25
+		sn.scale_amount_max = 0.5
+		sn.mesh = _glow_quad(Color(0.85, 0.97, 1.0))
+		sn.position = Vector3(0, 2.0, 0)
+		u.add_child(sn)
+
+
+func _freeze_unit(u: Node3D, secs: float) -> void:
+	var was: float = u.get_meta("frozen")
+	u.set_meta("frozen", secs)
+	if was <= 0.0:
+		_set_ice(u, true)
 
 
 func _shot(pos: Vector3, v: Vector3, w: Dictionary, mine: bool, homing: Node3D = null, life := 3.0) -> void:
 	var n := Node3D.new()
+	var wkind := ""
+	for k in Game.WEAPONS:
+		if Game.WEAPONS[k] == w:
+			wkind = k
+	if wkind == "" and w.has("effect"):
+		wkind = w["effect"]
+	if wkind == "napalm":
+		n.position = pos
+		add_child(n)
+		shots.append({"node": n, "v": v, "dmg": w["dmg"], "splash": w["splash"], "mine": mine, "life": life,
+			"homing": homing, "col": w["color"], "freeze": false, "effect": w.get("effect", ""), "kind": wkind, "quiet": true})
+		return
 	var q := MeshInstance3D.new()
 	q.mesh = _glow_quad(w["color"])
 	var s := 1.8 if w["splash"] < 10.0 else 3.5
@@ -865,7 +1068,7 @@ func _shot(pos: Vector3, v: Vector3, w: Dictionary, mine: bool, homing: Node3D =
 	n.position = pos
 	add_child(n)
 	shots.append({"node": n, "v": v, "dmg": w["dmg"] * (1.0 if mine else 1.0), "splash": w["splash"], "mine": mine,
-		"life": life, "homing": homing, "col": w["color"], "freeze": w == Game.WEAPONS["freeze"], "effect": w.get("effect", "")})
+		"life": life, "homing": homing, "col": w["color"], "freeze": w == Game.WEAPONS["freeze"], "effect": w.get("effect", ""), "kind": wkind})
 
 
 func _is_cover(u: Node3D) -> bool:
@@ -902,6 +1105,8 @@ func _update_shots(dt: float) -> void:
 		var hit := false
 		if s["mine"]:
 			for u: Node3D in units:
+				if KINDS[u.get_meta("kind")].has("fly") and s.get("kind", "") != "missile":
+					continue
 				var r: float = maxf(KINDS[u.get_meta("kind")]["r"], 3.0)
 				var c: Vector3 = u.position + Vector3.UP * 2.0
 				if (n.position - c).length() < r:
@@ -931,21 +1136,30 @@ func _update_shots(dt: float) -> void:
 func _explode_shot(s: Dictionary) -> void:
 	var p: Vector3 = s["node"].position
 	var splash: float = s["splash"]
-	_explosion(p, splash * 0.6 + 1.0, s["col"])
+	if s.get("kind", "") == "napalm":
+		_fire_burst(p)
+	elif s.get("kind", "") == "freeze":
+		_ice_burst(p)
+	else:
+		_explosion(p, splash * 0.6 + 1.0, s["col"])
 	if s["mine"]:
 		for u: Node3D in units.duplicate():
+			if KINDS[u.get_meta("kind")].has("fly") and s.get("kind", "") != "missile":
+				continue
 			var d := (u.position + Vector3.UP * 2.0 - p).length() - float(KINDS[u.get_meta("kind")]["r"])
 			if d < splash:
 				_damage(u, s["dmg"] * (1.0 if d < splash * 0.4 else 0.6))
-				if s["freeze"]:
-					u.set_meta("frozen", 4.0)
+				if s["freeze"] and KINDS[u.get_meta("kind")].has("spd"):
+					_freeze_unit(u, 4.0)
 		if splash > 15.0:
 			shake = 1.2
 	elif not s.get("blocked", false):
 		_hurt_player(s["dmg"])
 		match s.get("effect", ""):
 			"freeze":
-				slow_t = 3.0
+				slow_t = 2.5
+				_set_ice(player, true)
+				_ice_burst(player.position + Vector3.UP * 2.0)
 				flash("FROZEN!", 1.2)
 			"napalm":
 				burn_t = 3.0
@@ -1015,8 +1229,12 @@ func _update_units(dt: float) -> void:
 		var fz: float = u.get_meta("frozen")
 		var slow := 1.0
 		if fz > 0.0:
-			u.set_meta("frozen", fz - dt)
-			slow = 0.3
+			fz -= dt
+			u.set_meta("frozen", fz)
+			if fz <= 0.0:
+				_set_ice(u, false)
+			else:
+				continue
 		var to := ppos - u.position
 		var dist := Vector2(to.x, to.z).length()
 		var spd: float = k["spd"] * slow
