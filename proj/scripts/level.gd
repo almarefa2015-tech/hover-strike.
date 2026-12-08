@@ -323,8 +323,8 @@ func _spawn_pickup(kind: String, pos: Vector2) -> void:
 		var lbl := Label3D.new()
 		lbl.text = "+20% HEALTH" if kind == "health" else Game.WEAPONS[kind]["name"]
 		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		lbl.font_size = 56
-		lbl.outline_size = 12
+		lbl.font_size = 140
+		lbl.outline_size = 28
 		lbl.modulate = col.lightened(0.3)
 		lbl.position.y = 4.6
 		lbl.no_depth_test = true
@@ -421,18 +421,22 @@ func _build_hud() -> void:
 	bar.add_theme_constant_override("separation", 8)
 	hud.add_child(bar)
 	for w in Game.WEAPON_ORDER:
-		var b := Button.new()
-		b.custom_minimum_size = Vector2(86, 96)
+		# icon only, no box; hidden until the weapon's icon art exists
+		var b := TextureButton.new()
+		b.custom_minimum_size = Vector2(88, 88)
+		b.ignore_texture_size = true
+		b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+		b.texture_normal = Game.icon(w)
+		b.visible = b.texture_normal != null
+		b.pivot_offset = Vector2(44, 44)
 		b.focus_mode = Control.FOCUS_NONE
-		var tex := Game.icon(w)
-		if tex != null:
-			b.icon = tex
-			b.expand_icon = true
-			b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
-		b.add_theme_font_size_override("font_size", 14)
-		b.add_theme_color_override("font_disabled_color", Color(0.75, 0.75, 0.75))
 		b.pressed.connect(_select_weapon.bind(w))
+		var cnt := _hud_label("", 18, Color.WHITE)
+		cnt.position = Vector2(0, 70)
+		cnt.size = Vector2(88, 24)
+		cnt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		cnt.name = "Count"
+		b.add_child(cnt)
 		bar.add_child(b)
 		weapon_btns[w] = b
 
@@ -504,21 +508,13 @@ func _update_weapon_label() -> void:
 	var a: int = weapons[weapon]
 	lbl_weapon.text = Game.WEAPONS[weapon]["name"] + ("" if a < 0 else "  x%d" % a)
 	for w in weapon_btns:
-		var b: Button = weapon_btns[w]
+		var b: TextureButton = weapon_btns[w]
 		var n: int = int(weapons.get(w, 0))
 		var have := n != 0
-		var short: String = Game.WEAPONS[w]["name"].replace("CANNON ", "").replace("MACHINE ", "M.")
-		var count := "∞" if n < 0 else str(maxi(n, 0))
-		b.text = (count if b.icon != null else short + "\n" + count)
+		(b.get_node("Count") as Label).text = "" if not have else ("∞" if n < 0 else str(n))
 		b.disabled = not have
-		b.modulate = Color(1, 1, 1, 1) if have else Color(0.45, 0.45, 0.45, 0.55)
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = (Game.WEAPONS[w]["color"] as Color).darkened(0.35) if have else Color(0.1, 0.1, 0.12, 0.7)
-		sb.set_corner_radius_all(14)
-		sb.border_color = Color(1, 1, 1) if w == weapon else Color(1, 1, 1, 0.25)
-		sb.set_border_width_all(5 if w == weapon else 2)
-		for st in ["normal", "hover", "pressed", "disabled"]:
-			b.add_theme_stylebox_override(st, sb)
+		b.modulate = Color(1, 1, 1, 1) if have else Color(0.35, 0.35, 0.35, 0.6)
+		b.scale = Vector2.ONE * (1.18 if w == weapon else 1.0)
 
 
 func _select_weapon(w: String) -> void:
