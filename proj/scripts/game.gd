@@ -1,7 +1,7 @@
 extends Node
 ## Global settings, save data and helpers for Hover Strike.
 
-const PACKAGE := "com.khaled.hoverstrike"
+const PACKAGE := "com.khaled.naughtytank"
 const SUPPORT_EMAIL := "eng.khaled.musician@gmail.com"
 const SAVE_PATH := "user://save.cfg"
 
@@ -9,14 +9,20 @@ const SAVE_PATH := "user://save.cfg"
 ## dmg = damage per hit, rate = seconds between shots, speed = projectile speed,
 ## splash = explosion radius, ammo = -1 for unlimited.
 const WEAPONS := {
-	"plasma": {"name": "PLASMA CANNON", "dmg": 22.0, "rate": 0.28, "speed": 95.0, "splash": 3.0, "ammo": -1, "color": Color(0.3, 1.0, 0.4)},
-	"missile": {"name": "HOMING MISSILES", "dmg": 45.0, "rate": 0.7, "speed": 55.0, "splash": 6.0, "ammo": 24, "color": Color(1.0, 0.55, 0.15)},
-	"flame": {"name": "FLAME CANNON", "dmg": 6.0, "rate": 0.06, "speed": 40.0, "splash": 2.5, "ammo": 300, "color": Color(1.0, 0.4, 0.05)},
-	"freeze": {"name": "FREEZE CANNON", "dmg": 10.0, "rate": 0.45, "speed": 70.0, "splash": 4.0, "ammo": 30, "color": Color(0.5, 0.85, 1.0)},
-	"lightning": {"name": "LIGHTNING CHAIN", "dmg": 30.0, "rate": 0.55, "speed": 0.0, "splash": 0.0, "ammo": 40, "color": Color(0.6, 0.8, 1.0)},
+	"shell": {"name": "CANNON SHELL", "dmg": 22.0, "rate": 0.32, "speed": 95.0, "splash": 3.0, "ammo": -1, "color": Color(1.0, 0.8, 0.3)},
+	"mgun": {"name": "MACHINE GUN", "dmg": 5.0, "rate": 0.07, "speed": 130.0, "splash": 0.8, "ammo": 400, "color": Color(1.0, 1.0, 0.6)},
+	"napalm": {"name": "NAPALM", "dmg": 6.0, "rate": 0.06, "speed": 40.0, "splash": 2.5, "ammo": 300, "color": Color(1.0, 0.4, 0.05)},
+	"freeze": {"name": "FREEZE", "dmg": 10.0, "rate": 0.45, "speed": 70.0, "splash": 4.0, "ammo": 30, "color": Color(0.5, 0.85, 1.0)},
+	"electric": {"name": "ELECTRIC", "dmg": 30.0, "rate": 0.55, "speed": 0.0, "splash": 0.0, "ammo": 40, "color": Color(0.6, 0.8, 1.0)},
+	"missile": {"name": "MISSILES", "dmg": 45.0, "rate": 0.7, "speed": 55.0, "splash": 6.0, "ammo": 24, "color": Color(1.0, 0.55, 0.15)},
 	"mega": {"name": "MEGA BOMB", "dmg": 400.0, "rate": 1.5, "speed": 45.0, "splash": 22.0, "ammo": 2, "color": Color(1.0, 0.9, 0.3)},
 }
-const WEAPON_ORDER := ["plasma", "missile", "flame", "freeze", "lightning", "mega"]
+const WEAPON_ORDER := ["shell", "mgun", "napalm", "freeze", "electric", "missile", "mega"]
+
+## Icon for a weapon or pickup (ui/w_<name>.png), or null while the art is missing.
+func icon(name: String) -> Texture2D:
+	var path := "res://ui/w_%s.png" % name
+	return load(path) if ResourceLoader.exists(path) else null
 
 var level := 1
 var best_level := 1

@@ -39,7 +39,8 @@ var props: Array = []       # indestructible city buildings: meta "half" (Vector
 var shots: Array = []       # Array of Dictionary
 var pickups: Array = []     # Array of Node3D
 var weapons := {}           # name -> ammo (-1 unlimited)
-var weapon := "plasma"
+var weapon := "shell"
+var weapon_btns := {}
 var fire_cd := 0.0
 var firing := false
 var score := 0
@@ -80,7 +81,7 @@ func _ready() -> void:
 	_build_base()
 	_build_city()
 	_build_hud()
-	weapons = {"plasma": -1, "missile": 12}
+	weapons = {"shell": -1}
 	_update_weapon_label()
 	flash("DESTROY THE ENEMY HQ!", 3.5)
 
@@ -260,11 +261,14 @@ func _build_base() -> void:
 		var p := Vector2(rng.randf_range(-120, 120), rng.randf_range(-60, 70))
 		_spawn(d, p)
 	# weapon pickups along the way
+	_spawn_pickup("mgun", Vector2(-20, -140))
 	_spawn_pickup("freeze", Vector2(-80, -110))
-	_spawn_pickup("flame", Vector2(40, -60))
-	_spawn_pickup("lightning", Vector2(-140, 20))
+	_spawn_pickup("napalm", Vector2(40, -60))
+	_spawn_pickup("electric", Vector2(-140, 20))
+	_spawn_pickup("missile", Vector2(40, -150))
 	_spawn_pickup("mega", Vector2(100, -20))
-	_spawn_pickup("health", Vector2(-20, -40))
+	for hp in [Vector2(-20, -40), Vector2(-80, 0), Vector2(100, -100), Vector2(160, 30)]:
+		_spawn_pickup("health", hp)
 
 
 func _spawn_pickup(kind: String, pos: Vector2) -> void:
@@ -306,6 +310,25 @@ func _spawn_pickup(kind: String, pos: Vector2) -> void:
 	ring.scale_amount_max = 0.6
 	ring.mesh = _glow_quad(col)
 	p.add_child(ring)
+	var tex := Game.icon(kind)
+	if tex != null:
+		var spr := Sprite3D.new()
+		spr.texture = tex
+		spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		spr.pixel_size = 2.6 / maxf(tex.get_width(), 1.0)
+		spr.position.y = 5.0
+		spr.no_depth_test = true
+		p.add_child(spr)
+	else:
+		var lbl := Label3D.new()
+		lbl.text = "+20% HEALTH" if kind == "health" else Game.WEAPONS[kind]["name"]
+		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lbl.font_size = 56
+		lbl.outline_size = 12
+		lbl.modulate = col.lightened(0.3)
+		lbl.position.y = 4.6
+		lbl.no_depth_test = true
+		p.add_child(lbl)
 	p.position = Vector3(pos.x, height(pos.x, pos.y), pos.y)
 	p.set_meta("kind", kind)
 	add_child(p)
@@ -384,17 +407,34 @@ func _build_hud() -> void:
 	fl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	btn_fire.add_child(fl)
 
-	var sw := preload("res://scripts/main.gd").make_button("SWITCH\nWEAPON", _next_weapon, Color(0.25, 0.35, 0.75))
-	sw.anchor_left = 1.0
-	sw.anchor_right = 1.0
-	sw.anchor_top = 1.0
-	sw.anchor_bottom = 1.0
-	sw.offset_left = -380
-	sw.offset_right = -240
-	sw.offset_top = -130
-	sw.offset_bottom = -40
-	sw.add_theme_font_size_override("font_size", 20)
-	hud.add_child(sw)
+	# weapon bar: every weapon, lit when the player has ammo for it
+	var bar := HBoxContainer.new()
+	bar.anchor_left = 0.5
+	bar.anchor_right = 0.5
+	bar.anchor_top = 1.0
+	bar.anchor_bottom = 1.0
+	bar.offset_left = -330
+	bar.offset_right = 330
+	bar.offset_top = -112
+	bar.offset_bottom = -14
+	bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	bar.add_theme_constant_override("separation", 8)
+	hud.add_child(bar)
+	for w in Game.WEAPON_ORDER:
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(86, 96)
+		b.focus_mode = Control.FOCUS_NONE
+		var tex := Game.icon(w)
+		if tex != null:
+			b.icon = tex
+			b.expand_icon = true
+			b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		b.add_theme_font_size_override("font_size", 14)
+		b.add_theme_color_override("font_disabled_color", Color(0.75, 0.75, 0.75))
+		b.pressed.connect(_select_weapon.bind(w))
+		bar.add_child(b)
+		weapon_btns[w] = b
 
 
 func _hud_label(txt: String, size: int, col: Color) -> Label:
@@ -463,6 +503,28 @@ func flash(txt: String, dur := 2.0) -> void:
 func _update_weapon_label() -> void:
 	var a: int = weapons[weapon]
 	lbl_weapon.text = Game.WEAPONS[weapon]["name"] + ("" if a < 0 else "  x%d" % a)
+	for w in weapon_btns:
+		var b: Button = weapon_btns[w]
+		var n: int = int(weapons.get(w, 0))
+		var have := n != 0
+		var short: String = Game.WEAPONS[w]["name"].replace("CANNON ", "").replace("MACHINE ", "M.")
+		var count := "∞" if n < 0 else str(maxi(n, 0))
+		b.text = (count if b.icon != null else short + "\n" + count)
+		b.disabled = not have
+		b.modulate = Color(1, 1, 1, 1) if have else Color(0.45, 0.45, 0.45, 0.55)
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = (Game.WEAPONS[w]["color"] as Color).darkened(0.35) if have else Color(0.1, 0.1, 0.12, 0.7)
+		sb.set_corner_radius_all(14)
+		sb.border_color = Color(1, 1, 1) if w == weapon else Color(1, 1, 1, 0.25)
+		sb.set_border_width_all(5 if w == weapon else 2)
+		for st in ["normal", "hover", "pressed", "disabled"]:
+			b.add_theme_stylebox_override(st, sb)
+
+
+func _select_weapon(w: String) -> void:
+	if int(weapons.get(w, 0)) != 0:
+		weapon = w
+		_update_weapon_label()
 
 
 func _next_weapon() -> void:
@@ -558,7 +620,7 @@ func _player_fire(tgt: Node3D) -> void:
 	var a: int = weapons[weapon]
 	if a == 0:
 		flash("OUT OF AMMO", 1.0)
-		weapon = "plasma"
+		weapon = "shell"
 		_update_weapon_label()
 		return
 	fire_cd = w["rate"]
@@ -571,9 +633,9 @@ func _player_fire(tgt: Node3D) -> void:
 	if tgt != null:
 		aim = (tgt.position + Vector3.UP * 2.0 - muzzle).normalized()
 	match weapon:
-		"lightning":
+		"electric":
 			_lightning(muzzle, w)
-		"flame":
+		"napalm":
 			for i in 2:
 				var spread := aim.rotated(Vector3.UP, rng.randf_range(-0.12, 0.12))
 				_shot(muzzle, spread * w["speed"], w, true, null, 0.7)
@@ -841,8 +903,8 @@ func _update_pickups(dt: float) -> void:
 		if (p.position - player.position).length() < 5.0:
 			var kind: String = p.get_meta("kind")
 			if kind == "health":
-				player_hp = minf(player_max, player_hp + 40.0)
-				flash("+ REPAIR", 1.5)
+				player_hp = minf(player_max, player_hp + player_max * 0.2)
+				flash("+20% HEALTH", 1.5)
 			else:
 				var w: Dictionary = Game.WEAPONS[kind]
 				weapons[kind] = maxi(int(weapons.get(kind, 0)), 0) + int(w["ammo"])
@@ -968,7 +1030,7 @@ func _end(won: bool, quit := false) -> void:
 	if won and not Game.rated and Game.rate_asks < 3:
 		Game.rate_asks += 1
 		Game.save_data()
-		box.add_child(M._label("Enjoying Hover Strike: Ricoil? Please rate us on Google Play!", 24, Color(0.9, 0.9, 1)))
+		box.add_child(M._label("★★★★★  Rate us on Google Play if you enjoyed the game!", 24, Color(0.9, 0.9, 1)))
 		var rate := M.make_button("RATE NOW ★", Game.open_store_page, Color(0.95, 0.6, 0.1))
 		rate.custom_minimum_size = Vector2(260, 70)
 		var c := CenterContainer.new()
