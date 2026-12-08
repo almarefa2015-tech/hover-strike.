@@ -302,19 +302,6 @@ func _build_base() -> void:
 func _spawn_pickup(kind: String, pos: Vector2) -> void:
 	var p := Node3D.new()
 	var col: Color = Color(0.3, 1.0, 0.4) if kind == "health" else Game.WEAPONS[kind]["color"]
-	var orb := MeshInstance3D.new()
-	var s := SphereMesh.new()
-	s.radius = 1.1
-	s.height = 2.2
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = 2.5
-	s.material = m
-	orb.mesh = s
-	orb.position.y = 2.2
-	p.add_child(orb)
 	var l := OmniLight3D.new()
 	l.light_color = col
 	l.light_energy = 2.0
@@ -344,7 +331,7 @@ func _spawn_pickup(kind: String, pos: Vector2) -> void:
 		spr.texture = tex
 		spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		spr.pixel_size = 4.5 / maxf(tex.get_width(), 1.0)
-		spr.position.y = 6.0
+		spr.position.y = 4.5
 		spr.no_depth_test = true
 		p.add_child(spr)
 	else:
@@ -1294,7 +1281,7 @@ func _update_units(dt: float) -> void:
 
 func _update_pickups(dt: float) -> void:
 	for p: Node3D in pickups.duplicate():
-		p.get_child(0).position.y = 2.2 + sin(t * 3.0) * 0.4
+		(p.get_child(p.get_child_count() - 1) as Node3D).position.y = 4.5 + sin(t * 3.0) * 0.5
 		if (p.position - player.position).length() < 5.0:
 			var kind: String = p.get_meta("kind")
 			if kind == "health":
