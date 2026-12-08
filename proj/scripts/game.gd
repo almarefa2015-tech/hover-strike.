@@ -24,6 +24,7 @@ func icon(name: String) -> Texture2D:
 	var path := "res://ui/w_%s.png" % name
 	return load(path) if ResourceLoader.exists(path) else null
 
+const MAX_STAGE := 3
 var level := 1
 var best_level := 1
 var rated := false
@@ -40,6 +41,7 @@ func load_data() -> void:
 	if cf.load(SAVE_PATH) != OK:
 		return
 	best_level = int(cf.get_value("game", "best_level", 1))
+	level = clampi(best_level, 1, MAX_STAGE)
 	rated = bool(cf.get_value("game", "rated", false))
 	rate_asks = int(cf.get_value("game", "rate_asks", 0))
 	sound_on = bool(cf.get_value("game", "sound_on", true))

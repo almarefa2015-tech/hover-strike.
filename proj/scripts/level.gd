@@ -52,6 +52,9 @@ var cam: Camera3D
 var shake := 0.0
 var t := 0.0
 var diff := 1.0
+var stage := 1            # 1..3
+var slow_t := 0.0         # player frozen time
+var burn_t := 0.0         # player burning time
 
 # HUD
 var hud: CanvasLayer
@@ -78,7 +81,8 @@ var glow_mats := {}
 
 func _ready() -> void:
 	rng.randomize()
-	diff = 1.0 + 0.15 * (Game.level - 1)
+	stage = clampi(Game.level, 1, Game.MAX_STAGE)
+	diff = 1.0 + 0.2 * (stage - 1)
 	noise.seed = 7 + Game.level
 	noise.frequency = 0.008
 	noise.fractal_octaves = 3
@@ -259,10 +263,28 @@ func _build_base() -> void:
 		_spawn("bunker", b + p)
 	for p in [Vector2(-60, 40), Vector2(60, 40), Vector2(-62, -50), Vector2(62, -50)]:
 		_spawn("watchtower", b + p)
-	# defenders spread over the map
+	if stage >= 2:
+		# second wall ring and more guns
+		for i in 9:
+			var x := -64.0 + i * 16.0
+			if absf(x) > 8.0:
+				_spawn("wall", b + Vector2(x, -78), 0.0)
+		for p in [Vector2(-25, -85), Vector2(25, -85), Vector2(-70, 0), Vector2(70, 0)]:
+			_spawn("turret", b + p)
+		_spawn("bunker", b + Vector2(0, -92))
+	if stage >= 3:
+		for z in [-40.0, -10.0, 20.0]:
+			_spawn("wall", b + Vector2(-72, z), PI * 0.5)
+			_spawn("wall", b + Vector2(72, z), PI * 0.5)
+		for p in [Vector2(-45, -100), Vector2(45, -100), Vector2(-20, 60), Vector2(20, 60), Vector2(-80, 30), Vector2(80, 30)]:
+			_spawn("turret", b + p)
+		for p in [Vector2(-50, -88), Vector2(50, -88)]:
+			_spawn("bunker", b + p)
+	# defenders spread over the map: more tanks every stage
 	var defenders := ["scout_buggy", "scout_buggy", "enemy_tank", "enemy_tank", "missile_truck", "walker", "helicopter"]
-	for i in Game.level - 1:
-		defenders.append(["enemy_tank", "helicopter", "missile_truck", "walker"][i % 4])
+	var extra: int = [0, 5, 10][stage - 1]
+	for i in extra:
+		defenders.append(["enemy_tank", "enemy_tank", "helicopter", "missile_truck", "walker"][i % 5])
 	for d in defenders:
 		var p := Vector2(rng.randf_range(-120, 120), rng.randf_range(-60, 70))
 		_spawn(d, p)
@@ -645,7 +667,15 @@ func _update_player(dt: float) -> void:
 		mv = Vector3(kx, 0, kz).limit_length(1.0)
 	if Input.is_key_pressed(KEY_SPACE):
 		firing = true
-	vel = vel.lerp(mv * 22.0, 1.0 - exp(-4.0 * dt))
+	var spd := 22.0
+	if slow_t > 0.0:
+		slow_t -= dt
+		spd = 8.0
+	if burn_t > 0.0:
+		burn_t -= dt
+		_hurt_player(4.0 * dt)
+	player.get_node("Model").scale = Vector3.ONE
+	vel = vel.lerp(mv * spd, 1.0 - exp(-4.0 * dt))
 	var np := player.position + vel * dt
 	np.x = clampf(np.x, -MAP, MAP)
 	np.z = clampf(np.z, -MAP, MAP)
@@ -834,7 +864,7 @@ func _shot(pos: Vector3, v: Vector3, w: Dictionary, mine: bool, homing: Node3D =
 	n.position = pos
 	add_child(n)
 	shots.append({"node": n, "v": v, "dmg": w["dmg"] * (1.0 if mine else 1.0), "splash": w["splash"], "mine": mine,
-		"life": life, "homing": homing, "col": w["color"], "freeze": w == Game.WEAPONS["freeze"]})
+		"life": life, "homing": homing, "col": w["color"], "freeze": w == Game.WEAPONS["freeze"], "effect": w.get("effect", "")})
 
 
 func _is_cover(u: Node3D) -> bool:
@@ -912,6 +942,13 @@ func _explode_shot(s: Dictionary) -> void:
 			shake = 1.2
 	elif not s.get("blocked", false):
 		_hurt_player(s["dmg"])
+		match s.get("effect", ""):
+			"freeze":
+				slow_t = 3.0
+				flash("FROZEN!", 1.2)
+			"napalm":
+				burn_t = 3.0
+				flash("BURNING!", 1.2)
 
 
 func _hurt_player(d: float) -> void:
@@ -1005,7 +1042,22 @@ func _update_units(dt: float) -> void:
 			var aim := (ppos + Vector3.UP * 1.5 - muzzle).normalized()
 			aim = aim.rotated(Vector3.UP, rng.randf_range(-0.06, 0.06))
 			var w := {"dmg": float(k["dmg"]) * 0.6 * diff, "splash": 2.0, "color": Color(1.0, 0.25, 0.2), "speed": 45.0}
-			if k.get("homing", false):
+			var special: String = ""
+			if kind in ["enemy_tank", "walker"] and stage >= 2 and rng.randf() < float([0.0, 0.3, 0.5][stage - 1]):
+				special = ["napalm", "freeze", "electric", "missile"][rng.randi() % 4]
+			if special == "electric":
+				_bolt(muzzle, ppos + Vector3.UP * 1.5, Game.WEAPONS["electric"]["color"])
+				_hurt_player(w["dmg"] * 1.5)
+			elif special != "":
+				var sw: Dictionary = Game.WEAPONS[special]
+				w["color"] = sw["color"]
+				w["effect"] = special
+				w["dmg"] = w["dmg"] * 1.3
+				if special == "missile":
+					_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 32.0, w, false, player, 5.0)
+				else:
+					_shot(muzzle, aim * 42.0, w, false)
+			elif k.get("homing", false):
 				w["color"] = Color(1.0, 0.6, 0.1)
 				_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 30.0, w, false, player, 5.0)
 			else:
@@ -1142,13 +1194,17 @@ func _end(won: bool, quit := false) -> void:
 	box.add_theme_constant_override("separation", 20)
 	layer.add_child(box)
 	var M = preload("res://scripts/main.gd")
-	box.add_child(M._label("MISSION COMPLETE!" if won else "TANK DESTROYED", 64, Color(0.4, 1, 0.5) if won else Color(1, 0.4, 0.3)))
+	var final := won and stage >= Game.MAX_STAGE
+	var title := "TANK DESTROYED"
+	if won:
+		title = "YOU WON THE WAR!" if final else "STAGE %d COMPLETE!" % stage
+	box.add_child(M._label(title, 64, Color(0.4, 1, 0.5) if won else Color(1, 0.4, 0.3)))
 	box.add_child(M._label("Score: %d" % score, 34, Color(1, 0.9, 0.4)))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 24)
 	box.add_child(row)
-	var go := M.make_button("NEXT MISSION" if won else "MENU", func(): finished.emit(won), Color(0.2, 0.65, 0.25))
+	var go := M.make_button(("PLAY AGAIN" if final else "NEXT STAGE") if won else "MENU", func(): finished.emit(won), Color(0.2, 0.65, 0.25))
 	go.custom_minimum_size = Vector2(300, 80)
 	row.add_child(go)
 	if won and not Game.rated and Game.rate_asks < 3:

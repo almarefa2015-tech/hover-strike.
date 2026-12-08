@@ -47,7 +47,7 @@ func show_menu() -> void:
 	menu.add_child(box)
 	box.add_child(_label("NAUGHTY TANK", 72, Color(0.45, 1.0, 0.5)))
 	box.add_child(_label("Destroy the enemy command base!", 26, Color(0.8, 0.9, 1.0)))
-	box.add_child(_label("Mission %d" % Game.level, 30, Color(1.0, 0.85, 0.3)))
+	box.add_child(_label("Stage %d / %d" % [Game.level, Game.MAX_STAGE], 30, Color(1.0, 0.85, 0.3)))
 	var play := make_button("PLAY", start_mission, Color(0.2, 0.7, 0.25))
 	play.custom_minimum_size = Vector2(300, 90)
 	play.add_theme_font_size_override("font_size", 44)
@@ -74,7 +74,7 @@ func start_mission() -> void:
 
 func _on_finished(won: bool) -> void:
 	if won:
-		Game.level += 1
+		Game.level = 1 if Game.level >= Game.MAX_STAGE else Game.level + 1
 		Game.best_level = maxi(Game.best_level, Game.level)
 		Game.save_data()
 	show_menu()
