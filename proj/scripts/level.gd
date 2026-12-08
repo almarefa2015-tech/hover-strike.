@@ -315,8 +315,8 @@ func _spawn_pickup(kind: String, pos: Vector2) -> void:
 		var spr := Sprite3D.new()
 		spr.texture = tex
 		spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		spr.pixel_size = 2.6 / maxf(tex.get_width(), 1.0)
-		spr.position.y = 5.0
+		spr.pixel_size = 4.5 / maxf(tex.get_width(), 1.0)
+		spr.position.y = 6.0
 		spr.no_depth_test = true
 		p.add_child(spr)
 	else:
