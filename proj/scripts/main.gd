@@ -3,7 +3,9 @@ extends Node
 ## reacts to taps on head and belly, and dances.
 
 const PET_PITCH := 1.5
-const TALK_THRESHOLD := 0.02     # RMS level that counts as speech
+var TALK_THRESHOLD := 0.012      # RMS level that counts as speech (adapts to room noise)
+var noise_floor := 0.003
+var level_bar: ProgressBar
 const SILENCE_END := 0.7         # seconds of quiet that end a sentence
 const MAX_REC := 6.0
 
@@ -152,6 +154,12 @@ func _build_ui() -> void:
 	status_lbl.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.4))
 	status_lbl.add_theme_constant_override("outline_size", 10)
 	ui.add_child(status_lbl)
+	level_bar = ProgressBar.new()
+	level_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	level_bar.offset_top = 115; level_bar.offset_bottom = 135
+	level_bar.offset_left = 200; level_bar.offset_right = -200
+	level_bar.show_percentage = false
+	ui.add_child(level_bar)
 	var row := HBoxContainer.new()
 	row.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	row.offset_top = -170; row.offset_bottom = -40
@@ -206,11 +214,16 @@ func _bone_screen(name: String) -> Vector2:
 # ---------------------------------------------------------------- audio
 func _start_audio() -> void:
 	if OS.get_name() == "Android":
+		get_tree().on_request_permissions_result.connect(func(perm: String, granted: bool):
+			if granted and "RECORD_AUDIO" in perm and mic_player:
+				mic_player.stop(); mic_player.play())
 		OS.request_permissions()
 	var idx := AudioServer.bus_count
 	AudioServer.add_bus(idx)
 	AudioServer.set_bus_name(idx, "Mic")
-	AudioServer.set_bus_mute(idx, true)
+	# keep the bus processing (a muted bus may skip its effects); just make it silent
+	AudioServer.set_bus_volume_db(idx, -80.0)
+	AudioServer.set_bus_send(idx, "Master")
 	cap = AudioEffectCapture.new()
 	cap.buffer_length = 0.5
 	AudioServer.add_bus_effect(idx, cap)
@@ -258,6 +271,11 @@ func _update_audio(delta: float) -> void:
 	for f in buf:
 		s += f.x * f.x
 	var rms := sqrt(s / max(1, buf.size()))
+	if state == "listen":
+		noise_floor = lerpf(noise_floor, rms, 0.02) if rms < noise_floor * 3.0 else noise_floor
+		TALK_THRESHOLD = clampf(noise_floor * 3.0, 0.006, 0.05)
+	if level_bar:
+		level_bar.value = clampf(rms / 0.08, 0.0, 1.0) * 100.0
 	if state == "listen":
 		if rms > TALK_THRESHOLD:
 			state = "record"; rec = PackedVector2Array(); quiet_t = 0.0
