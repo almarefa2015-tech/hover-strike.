@@ -33,7 +33,7 @@ jobs:
         run: |
           mkdir -v -p build
           godot --headless --import || true
-          godot --headless --export-debug "Android" build/talkingfox.apk
+          godot --headless --export-debug "Android" build/talkingpets.apk
           ls -la build
 
       - name: Publish APK to Releases
@@ -41,4 +41,4 @@ jobs:
         with:
           tag_name: pets-build-${{ github.run_number }}
           name: Talking Pets (fox) test build ${{ github.run_number }}
-          files: proj/build/talkingfox.apk
+          files: proj/build/talkingpets.apk

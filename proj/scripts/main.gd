@@ -1,186 +1,891 @@
 extends Node
-## Talking Pets (test build): the fox repeats what you say in a funny voice,
-## reacts to taps on head and belly, and dances.
+## Talking Pets: a fox and a panda that live in a room.
+## The child names the pet and teaches it its name by voice; calling the name
+## brings the pet running to the front. The pet repeats what you say in a funny
+## voice, reacts to taps, dances, and needs food, drink, sleep and a bath.
+
+const NM = preload("res://scripts/name_match.gd")
+const SAVE_PATH := "user://save.json"
+const PLAY_URL := "https://play.google.com/store/apps/details?id=com.khaled.talkingpets"
+const SUPPORT_EMAIL := "eng.khaled.musician@gmail.com"
 
 const PET_PITCH := 1.5
-var TALK_THRESHOLD := 0.012      # RMS level that counts as speech (adapts to room noise)
-var noise_floor := 0.003
-var level_bar: ProgressBar
-const SILENCE_END := 0.7         # seconds of quiet that end a sentence
+const SILENCE_END := 0.7
 const MAX_REC := 6.0
+const ENV_RATE := 30.0
 
-# animation indices inside the GLB (identified from renders)
-const A_IDLE := "human_000027"
-const A_HAPPY := "human_000000"
-const A_BELLY := "human_000003"
-const A_HEAD := "human_000025"
-const A_JUMP := "human_000026"
-const A_SAD := "human_000050"
-const A_DANCE := "human_000055"
-const A_SING := "human_000063"
+# per pet: model, portrait and which animation in the GLB does what
+const PETS := {
+	"fox": {
+		"title": "Fox", "model": "res://models/fox.glb", "portrait": "res://ui/fox_open.jpg",
+		"anims": {"idle": "human_000027", "happy": "human_000000", "belly": "human_000003",
+			"head": "human_000025", "jump": "human_000026", "sad": "human_000050",
+			"dance": "human_000055", "sing": "human_000063", "walk": "", "run": "",
+			"eat": "", "sleep": ""},
+	},
+	"panda": {
+		"title": "Panda", "model": "res://models/panda.glb", "portrait": "res://ui/panda_open.jpg",
+		"anims": STD_ANIMS,
+	},
+}
+
+# Hyper3D clip ids for: Idle, Happy Idle, Big Stomach Hit, Head Hit, Joyful Jump,
+# Sad Idle, Hip Hop Dancing, Singing, Walking, Jogging
+const STD_ANIMS := {"idle": "human_000093", "happy": "human_000025", "belly": "human_000003",
+	"head": "human_000026", "jump": "human_000030", "sad": "human_000050",
+	"dance": "human_000055", "sing": "human_000027", "walk": "human_000089", "run": "human_000029",
+	"eat": "", "sleep": ""}
+
+# hours for a full meter to empty
+const DECAY_H := {"food": 10.0, "drink": 8.0, "sleep": 16.0, "clean": 20.0}
+
+# room layout (metres, camera looks down -Z)
+const FRONT := Vector3(0, 0, -2.8)
+const ROAM_MIN := Vector3(-0.8, 0, -5.4)
+const ROAM_MAX := Vector3(0.8, 0, -3.7)
+const PET_HEIGHT := 0.9
+
+var save := {}
+var pet_id := ""
 
 var world: Node3D
 var pet: Node3D
 var skel: Skeleton3D
 var anim: AnimationPlayer
+var A := {}
 var jaw := -1
 var jaw_rest: Transform3D
 var jaw_axis := Vector3.RIGHT
 var jaw_open := 0.0
+var chew_t := 0.0
 var talk_t := 0.0
 var cam: Camera3D
-var ui: Control
-var status_lbl: Label
+var shadow: MeshInstance3D
+
+# behaviour
+var mode := "front"        # front / roam / going_front / sleep / naming
+var move_target := Vector3.ZERO
+var move_speed := 0.0
+var idle_front_t := 0.0
+var roam_wait := 0.0
+var busy_t := 0.0
+var state := "listen"      # listen / record / talk / busy
 
 # audio
 var cap: AudioEffectCapture
 var mic_player: AudioStreamPlayer
 var voice: AudioStreamPlayer
-var state := "listen"   # listen / record / talk / busy
 var rec := PackedVector2Array()
 var quiet_t := 0.0
 var env_curve := PackedFloat32Array()
-const ENV_RATE := 30.0
 var mic_ok := false
-var busy_t := 0.0
+var noise_floor := 0.003
+var talk_threshold := 0.012
+var name_templates: Array = []   # features of the child's recordings
+var name_limit := 14.0
+
+# ui
+var ui: Control
+var font: FontVariation
+var status_lbl: Label
+var name_lbl: Label
+var meters := {}
+var overlay: ColorRect
+var zzz: Label
+var popup_layer: Control
+var bubbles: CPUParticles2D
+var held_item: TextureRect
+var room_bg: TextureRect
 
 
 func _ready() -> void:
+	_load()
+	font = FontVariation.new()
+	var base := load("res://fonts/NotoSans-Bold.ttf") as FontFile
+	base.fallbacks = [load("res://fonts/NotoSansArabic-Bold.ttf")]
+	font.base_font = base
+	var theme := Theme.new(); theme.default_font = font
 	var intro: Control = load("res://scripts/intro.gd").new()
-	var layer := CanvasLayer.new(); layer.layer = 10
+	var layer := CanvasLayer.new(); layer.layer = 20
 	add_child(layer); layer.add_child(intro)
-	_build_world()
-	_build_ui()
+	_build_room()
+	_build_ui(theme)
 	intro.done.connect(func():
 		layer.queue_free()
-		_start_audio())
+		_start_audio()
+		if save.get("current", "") == "":
+			_show_pet_picker()
+		else:
+			_switch_pet(save["current"]))
 
 
-# ---------------------------------------------------------------- world
-func _build_world() -> void:
+# ================================================================= save
+func _load() -> void:
+	if FileAccess.file_exists(SAVE_PATH):
+		var j = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+		if j is Dictionary:
+			save = j
+	if not save.has("pets"):
+		save["pets"] = {}
+	if not save.has("current"):
+		save["current"] = ""
+
+
+func _save() -> void:
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(save))
+
+
+func _pd() -> Dictionary:
+	if not save["pets"].has(pet_id):
+		save["pets"][pet_id] = {"name": "", "voice": [], "food": 80.0, "drink": 80.0,
+			"sleep": 80.0, "clean": 80.0, "t": Time.get_unix_time_from_system()}
+	return save["pets"][pet_id]
+
+
+func _decay_needs() -> void:
+	var d := _pd()
+	var now := Time.get_unix_time_from_system()
+	var hrs := (now - float(d.get("t", now))) / 3600.0
+	for k in DECAY_H:
+		d[k] = clampf(float(d.get(k, 80.0)) - hrs * 100.0 / DECAY_H[k], 0.0, 100.0)
+	d["t"] = now
+
+
+# ================================================================= room
+func _build_room() -> void:
+	var bg_layer := CanvasLayer.new(); bg_layer.layer = -1; add_child(bg_layer)
+	room_bg = TextureRect.new()
+	room_bg.texture = load("res://ui/room.jpg")
+	room_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	room_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	room_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg_layer.add_child(room_bg)
+
 	world = Node3D.new(); add_child(world)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.45, 0.72, 0.98)
-	sm.sky_horizon_color = Color(0.85, 0.93, 1.0)
-	sm.ground_horizon_color = Color(0.85, 0.93, 1.0)
-	sm.ground_bottom_color = Color(0.6, 0.8, 0.6)
-	sky.sky_material = sm
-	env.sky = sky
+	env.background_mode = Environment.BG_CANVAS
+	env.background_canvas_max_layer = -1
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.95, 0.95, 1.0)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(1.0, 0.95, 1.0)
+	env.ambient_light_energy = 0.6
 	we.environment = env
 	world.add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-40, 25, 0)
+	sun.rotation_degrees = Vector3(-35, 30, 0)
 	sun.light_energy = 0.75
-	sun.shadow_enabled = true
 	world.add_child(sun)
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-15, -150, 0)
 	fill.light_energy = 0.25
 	world.add_child(fill)
-	# soft floor disc
-	var floor_mi := MeshInstance3D.new()
-	var cyl := CylinderMesh.new(); cyl.top_radius = 1.4; cyl.bottom_radius = 1.4; cyl.height = 0.04
-	floor_mi.mesh = cyl
-	var fmat := StandardMaterial3D.new(); fmat.albedo_color = Color(0.55, 0.78, 0.5)
-	floor_mi.material_override = fmat
-	floor_mi.position.y = -0.02
-	world.add_child(floor_mi)
 
-	pet = load("res://models/fox.glb").instantiate()
+	cam = Camera3D.new()
+	cam.fov = 50
+	world.add_child(cam)
+	cam.position = Vector3(0, 1.3, 0)
+	cam.rotation_degrees = Vector3(-3, 0, 0)
+
+	# soft round contact shadow under the pet
+	shadow = MeshInstance3D.new()
+	var q := QuadMesh.new(); q.size = Vector2(0.8, 0.8)
+	shadow.mesh = q
+	shadow.rotation_degrees.x = -90
+	var sm := StandardMaterial3D.new()
+	sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var g := Gradient.new()
+	g.set_color(0, Color(0.2, 0.1, 0.25, 0.45)); g.set_color(1, Color(0.2, 0.1, 0.25, 0.0))
+	var gt := GradientTexture2D.new(); gt.gradient = g
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.5); gt.fill_to = Vector2(0.5, 0.0)
+	sm.albedo_texture = gt
+	shadow.material_override = sm
+	world.add_child(shadow)
+
+
+func _switch_pet(id: String) -> void:
+	if not PETS.has(id) or not ResourceLoader.exists(PETS[id]["model"]):
+		id = "fox"
+	pet_id = id
+	save["current"] = id
+	_decay_needs()
+	_save()
+	A = PETS[id]["anims"].duplicate()
+	if pet:
+		pet.queue_free()
+	pet = load(PETS[id]["model"]).instantiate()
 	world.add_child(pet)
+	# normalise size so every pet is the same height
+	var aabb := AABB()
+	var first := true
+	for m in pet.find_children("*", "MeshInstance3D", true, false):
+		var bb: AABB = (m as MeshInstance3D).get_aabb()
+		aabb = bb if first else aabb.merge(bb)
+		first = false
+	var s := PET_HEIGHT / maxf(0.01, aabb.size.y)
+	pet.scale = Vector3.ONE * s
 	skel = pet.find_children("*", "Skeleton3D", true, false)[0]
 	anim = pet.find_children("*", "AnimationPlayer", true, false)[0]
 	anim.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
-	for a in [A_IDLE, A_HAPPY, A_DANCE, A_SING, A_SAD]:
-		if anim.has_animation(a):
-			anim.get_animation(a).loop_mode = Animation.LOOP_LINEAR
+	for k in ["idle", "happy", "dance", "sing", "sad", "walk", "run", "sleep", "eat"]:
+		if A[k] != "" and anim.has_animation(A[k]):
+			anim.get_animation(A[k]).loop_mode = Animation.LOOP_LINEAR
+	for k in ["walk", "run", "dance", "jump", "happy"]:
+		_strip_root_motion(A.get(k, ""))
 	jaw = skel.find_bone("Jaw")
 	if jaw >= 0:
 		jaw_rest = skel.get_bone_rest(jaw)
 		jaw_axis = (skel.get_bone_global_rest(jaw).basis.inverse() * Vector3.RIGHT).normalized()
-	anim.animation_finished.connect(func(_n): _play(A_IDLE))
-	_play(A_IDLE)
+	anim.animation_finished.connect(func(_n): _play("idle"))
+	pet.position = FRONT
+	pet.rotation.y = 0.0
+	mode = "front"; idle_front_t = 0.0; state = "listen"
+	_play("idle")
+	_load_voice_name()
+	_refresh_ui()
+	if str(_pd().get("name", "")) == "":
+		_show_naming()
 
-	cam = Camera3D.new()
-	cam.fov = 40
-	world.add_child(cam)
-	cam.position = Vector3(0, 1.0, 5.4)
-	cam.look_at(Vector3(0, 0.85, 0))
+
+## walking clips move the hips forward; we move the pet ourselves, so pin X/Z
+func _strip_root_motion(aname: String) -> void:
+	if aname == "" or not anim.has_animation(aname):
+		return
+	var an := anim.get_animation(aname)
+	for t in an.get_track_count():
+		if an.track_get_type(t) != Animation.TYPE_POSITION_3D:
+			continue
+		if not str(an.track_get_path(t)).ends_with(":Hips"):
+			continue
+		if an.track_get_key_count(t) == 0:
+			continue
+		var p0: Vector3 = an.track_get_key_value(t, 0)
+		for k in an.track_get_key_count(t):
+			var v: Vector3 = an.track_get_key_value(t, k)
+			an.track_set_key_value(t, k, Vector3(p0.x, v.y, p0.z))
 
 
-func _play(a: String, blend := 0.25) -> void:
-	if anim.has_animation(a):
+func _play(key: String, blend := 0.25) -> void:
+	var a: String = A.get(key, "")
+	if a == "" and key in ["walk", "run"]:
+		a = A.get("happy", "")
+	if a == "":
+		a = A.get("idle", "")
+	if a != "" and anim and anim.has_animation(a):
 		anim.play(a, blend)
 
 
-# ---------------------------------------------------------------- ui
-func _btn(text: String, col: Color, cb: Callable) -> Button:
+func _has_anim(key: String) -> bool:
+	return A.get(key, "") != "" and anim.has_animation(A[key])
+
+
+# ================================================================= ui
+func _neon_box(col: Color, pressed := false) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.08, 0.06, 0.14, 0.88) if not pressed else Color(0.18, 0.12, 0.3, 0.95)
+	sb.set_corner_radius_all(30)
+	sb.border_color = col.lightened(0.15)
+	sb.set_border_width_all(6)
+	sb.shadow_color = Color(col.r, col.g, col.b, 0.85)
+	sb.shadow_size = 18
+	return sb
+
+
+func _icon_btn(icon: String, label: String, col: Color, cb: Callable) -> Button:
 	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size = Vector2(150, 110)
-	b.add_theme_font_size_override("font_size", 30)
-	for st in ["normal", "hover", "pressed", "focus"]:
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = col.darkened(0.15 if st == "pressed" else 0.0)
-		sb.set_corner_radius_all(28)
-		sb.border_color = Color(0.35, 0.85, 1.0)
-		sb.set_border_width_all(4)
-		sb.shadow_color = Color(0.7, 0.3, 1.0, 0.75)
-		sb.shadow_size = 12
-		b.add_theme_stylebox_override(st, sb)
+	b.custom_minimum_size = Vector2(128, 128)
+	b.text = label
+	b.icon = load(icon) if icon != "" else null
+	b.expand_icon = true
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+	b.add_theme_constant_override("icon_max_width", 74)
+	b.add_theme_font_size_override("font_size", 20 if icon != "" else 32)
+	b.add_theme_stylebox_override("normal", _neon_box(col))
+	b.add_theme_stylebox_override("hover", _neon_box(col))
+	b.add_theme_stylebox_override("focus", _neon_box(col))
+	b.add_theme_stylebox_override("pressed", _neon_box(col, true))
 	b.add_theme_color_override("font_color", Color.WHITE)
-	b.add_theme_color_override("font_outline_color", Color(0.15, 0.05, 0.3))
-	b.add_theme_constant_override("outline_size", 8)
+	b.add_theme_color_override("font_outline_color", Color(0.1, 0.0, 0.2))
+	b.add_theme_constant_override("outline_size", 6)
 	b.pressed.connect(cb)
+	# soft breathing glow so the buttons look lit
+	var tw := b.create_tween().set_loops()
+	tw.tween_property(b, "self_modulate", Color(1.25, 1.25, 1.25), 1.1).set_trans(Tween.TRANS_SINE)
+	tw.tween_property(b, "self_modulate", Color(1, 1, 1), 1.1).set_trans(Tween.TRANS_SINE)
 	return b
 
 
-func _build_ui() -> void:
+func _img_btn(path: String, cb: Callable) -> TextureButton:
+	var b := TextureButton.new()
+	b.texture_normal = load(path)
+	b.ignore_texture_size = true
+	b.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
+	b.custom_minimum_size = Vector2(136, 136)
+	b.pivot_offset = Vector2(68, 68)
+	b.button_down.connect(func(): b.scale = Vector2(0.9, 0.9))
+	b.button_up.connect(func(): b.scale = Vector2.ONE)
+	b.pressed.connect(cb)
+	var tw := b.create_tween().set_loops()
+	tw.tween_property(b, "self_modulate", Color(1.3, 1.3, 1.3), 1.0).set_trans(Tween.TRANS_SINE)
+	tw.tween_property(b, "self_modulate", Color(1, 1, 1), 1.0).set_trans(Tween.TRANS_SINE)
+	return b
+
+
+func _build_ui(theme: Theme) -> void:
 	var layer := CanvasLayer.new(); add_child(layer)
 	ui = Control.new(); ui.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.theme = theme
 	layer.add_child(ui)
+
+	# needs meters across the top
+	var top := HBoxContainer.new()
+	top.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top.offset_top = 24; top.offset_bottom = 100; top.offset_left = 16; top.offset_right = -16
+	top.alignment = BoxContainer.ALIGNMENT_CENTER
+	top.add_theme_constant_override("separation", 10)
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(top)
+	var cols := {"food": Color(1, 0.35, 0.35), "drink": Color(0.35, 0.7, 1), "sleep": Color(0.75, 0.55, 1), "clean": Color(1, 0.55, 0.85)}
+	var icons := {"food": "res://ui/ic_food.png", "drink": "res://ui/ic_drink.png", "sleep": "res://ui/ic_sleep.png", "clean": "res://ui/ic_bath.png"}
+	for k in ["food", "drink", "sleep", "clean"]:
+		var box := HBoxContainer.new(); box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ic := TextureRect.new(); ic.texture = load(icons[k])
+		ic.custom_minimum_size = Vector2(52, 52)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		box.add_child(ic)
+		var bar := ProgressBar.new(); bar.show_percentage = false
+		bar.custom_minimum_size = Vector2(92, 22)
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var fg := StyleBoxFlat.new(); fg.bg_color = cols[k]; fg.set_corner_radius_all(11)
+		var bgs := StyleBoxFlat.new(); bgs.bg_color = Color(1, 1, 1, 0.55); bgs.set_corner_radius_all(11)
+		bgs.border_color = Color(1, 1, 1); bgs.set_border_width_all(2)
+		bar.add_theme_stylebox_override("fill", fg); bar.add_theme_stylebox_override("background", bgs)
+		box.add_child(bar)
+		top.add_child(box)
+		meters[k] = bar
+
+	# pet name + status
+	name_lbl = Label.new()
+	name_lbl.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	name_lbl.offset_top = 112; name_lbl.offset_bottom = 172
+	name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_lbl.add_theme_font_size_override("font_size", 40)
+	name_lbl.add_theme_color_override("font_color", Color(1, 0.95, 0.6))
+	name_lbl.add_theme_color_override("font_outline_color", Color(0.35, 0.1, 0.45))
+	name_lbl.add_theme_constant_override("outline_size", 12)
+	ui.add_child(name_lbl)
 	status_lbl = Label.new()
 	status_lbl.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	status_lbl.offset_top = 40; status_lbl.offset_bottom = 110
+	status_lbl.offset_top = 170; status_lbl.offset_bottom = 220
 	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	status_lbl.add_theme_font_size_override("font_size", 34)
+	status_lbl.add_theme_font_size_override("font_size", 28)
 	status_lbl.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.4))
 	status_lbl.add_theme_constant_override("outline_size", 10)
 	ui.add_child(status_lbl)
-	level_bar = ProgressBar.new()
-	level_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	level_bar.offset_top = 115; level_bar.offset_bottom = 135
-	level_bar.offset_left = 200; level_bar.offset_right = -200
-	level_bar.show_percentage = false
-	ui.add_child(level_bar)
-	var row := HBoxContainer.new()
-	row.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	row.offset_top = -170; row.offset_bottom = -40
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
+
+	# small corner buttons: switch pet, help
+	var sw := _icon_btn("", "Pets", Color(0.4, 1.0, 0.5), _show_pet_picker)
+	sw.add_theme_font_size_override("font_size", 24)
+	sw.custom_minimum_size = Vector2(110, 58); sw.size = Vector2(110, 58)
+	sw.position = Vector2(18, 232)
+	ui.add_child(sw)
+	var hb := _icon_btn("", "Help", Color(0.4, 0.85, 1.0), _show_help)
+	hb.add_theme_font_size_override("font_size", 24)
+	hb.custom_minimum_size = Vector2(110, 58); hb.size = Vector2(110, 58)
+	hb.position = Vector2(720 - 128, 232)
+	ui.add_child(hb)
+
+	# side columns of glowing buttons (care on the left, play on the right)
+	var left := VBoxContainer.new()
+	left.position = Vector2(10, 310); left.size = Vector2(136, 600)
+	left.add_theme_constant_override("separation", 10)
+	ui.add_child(left)
+	for spec in [["food", "food"], ["drink", "drink"], ["sleep", "sleep"], ["bath", "clean"]]:
+		left.add_child(_img_btn("res://ui/b_%s.png" % spec[0], func(): _care(spec[1])))
+	var right := VBoxContainer.new()
+	right.position = Vector2(720 - 146, 310); right.size = Vector2(136, 600)
+	right.add_theme_constant_override("separation", 10)
+	ui.add_child(right)
+	for spec in [["dance", 6.0], ["sing", 4.0], ["jump", 0.0], ["call", 0.0]]:
+		right.add_child(_img_btn("res://ui/b_%s.png" % spec[0], func(): _action(spec[0], spec[1])))
+
+	# sleep darkness, zzz, bath bubbles, item in hand
+	overlay = ColorRect.new(); overlay.color = Color(0.03, 0.02, 0.12, 0.0)
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(overlay)
+	zzz = Label.new(); zzz.text = "Z z z"
+	zzz.add_theme_font_size_override("font_size", 64)
+	zzz.add_theme_color_override("font_color", Color(1, 1, 0.7))
+	zzz.visible = false
+	ui.add_child(zzz)
+	bubbles = CPUParticles2D.new()
+	bubbles.emitting = false
+	bubbles.amount = 60; bubbles.lifetime = 2.2
+	bubbles.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	bubbles.emission_rect_extents = Vector2(170, 40)
+	bubbles.direction = Vector2(0, -1); bubbles.spread = 30
+	bubbles.gravity = Vector2(0, -40)
+	bubbles.initial_velocity_min = 60; bubbles.initial_velocity_max = 140
+	bubbles.scale_amount_min = 6; bubbles.scale_amount_max = 18
+	var bg2 := Gradient.new()
+	bg2.set_color(0, Color(1, 0.85, 0.95, 0.9)); bg2.set_color(1, Color(0.8, 0.9, 1, 0.0))
+	bubbles.color_ramp = bg2
+	ui.add_child(bubbles)
+	held_item = TextureRect.new()
+	held_item.custom_minimum_size = Vector2(110, 110); held_item.size = Vector2(110, 110)
+	held_item.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	held_item.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	held_item.visible = false
+	held_item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(held_item)
+
+	popup_layer = Control.new(); popup_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	popup_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(popup_layer)
+
+
+func _refresh_ui() -> void:
+	if pet_id == "":
+		return
+	var d := _pd()
+	for k in meters:
+		meters[k].value = float(d.get(k, 0.0))
+	name_lbl.text = str(d.get("name", ""))
+
+
+# ---------------------------------------------------------------- popups
+func _panel(h: float) -> PanelContainer:
+	for c in popup_layer.get_children():
+		c.queue_free()
+	popup_layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new(); dim.color = Color(0, 0, 0, 0.55)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	popup_layer.add_child(dim)
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new(); sb.bg_color = Color(0.13, 0.09, 0.24, 0.97)
+	sb.set_corner_radius_all(34); sb.border_color = Color(0.45, 0.85, 1.0); sb.set_border_width_all(5)
+	sb.shadow_color = Color(0.75, 0.35, 1.0, 0.8); sb.shadow_size = 22
+	sb.content_margin_left = 30; sb.content_margin_right = 30
+	sb.content_margin_top = 26; sb.content_margin_bottom = 26
+	p.add_theme_stylebox_override("panel", sb)
+	p.position = Vector2(50, (1280 - h) * 0.5)
+	p.custom_minimum_size = Vector2(620, h)
+	popup_layer.add_child(p)
+	return p
+
+
+func _close_popup() -> void:
+	for c in popup_layer.get_children():
+		c.queue_free()
+	popup_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func _lbl(t: String, size := 34, col := Color.WHITE) -> Label:
+	var l := Label.new(); l.text = t
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", col)
+	return l
+
+
+func _show_pet_picker() -> void:
+	if mode == "naming":
+		return
+	var p := _panel(620)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 20)
+	p.add_child(v)
+	v.add_child(_lbl("Choose your pet", 42, Color(1, 0.95, 0.6)))
+	var row := HBoxContainer.new(); row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 24)
-	ui.add_child(row)
-	row.add_child(_btn("Dance", Color(0.95, 0.4, 0.7), func(): _do(A_DANCE, 6.0)))
-	row.add_child(_btn("Sing", Color(0.4, 0.6, 1.0), func(): _do(A_SING, 4.0)))
-	row.add_child(_btn("Jump", Color(1.0, 0.65, 0.2), func(): _do(A_JUMP, 0.0)))
+	v.add_child(row)
+	for id in ["fox", "panda"]:
+		if not ResourceLoader.exists(PETS[id]["model"]):
+			continue
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(260, 420)
+		b.icon = load(PETS[id]["portrait"]); b.expand_icon = true
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		var nm := str(save["pets"].get(id, {}).get("name", ""))
+		b.text = nm if nm != "" else PETS[id]["title"]
+		b.add_theme_font_size_override("font_size", 32)
+		var col := Color(1, 0.6, 0.3) if id == "fox" else Color(0.7, 0.5, 1)
+		for st in ["normal", "hover", "focus"]:
+			var sb := _neon_box(col); sb.bg_color = Color(1, 1, 1, 0.95)
+			b.add_theme_stylebox_override(st, sb)
+		b.add_theme_stylebox_override("pressed", _neon_box(col, true))
+		b.add_theme_color_override("font_color", Color(0.3, 0.15, 0.45))
+		b.pressed.connect(func():
+			_close_popup()
+			_switch_pet(id))
+		row.add_child(b)
 
 
-func _do(a: String, dur: float) -> void:
+func _show_help() -> void:
+	var p := _panel(640)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 16)
+	p.add_child(v)
+	v.add_child(_lbl("How to play", 40, Color(1, 0.95, 0.6)))
+	v.add_child(_lbl("Talk and your pet repeats it in a funny voice.\nCall its name and it comes running!\nTap its head or tummy.\nKeep it fed, happy, rested and clean.", 26))
+	v.add_child(_lbl("Support: " + SUPPORT_EMAIL, 22, Color(0.7, 0.9, 1)))
+	var retrain := _icon_btn("", "Teach my name again", Color(0.55, 1, 0.3), func():
+		_close_popup()
+		_show_naming(true))
+	retrain.custom_minimum_size = Vector2(0, 80)
+	v.add_child(retrain)
+	var ok := _icon_btn("", "OK", Color(0.4, 0.85, 1), _close_popup)
+	ok.custom_minimum_size = Vector2(0, 80)
+	v.add_child(ok)
+
+
+# ---------------------------------------------------------------- naming
+var naming_step := 0
+var naming_feats: Array = []
+var naming_lbl: Label
+var naming_name := ""
+
+
+func _show_naming(keep_name := false) -> void:
+	mode = "naming"
+	_go_front_instant()
+	var p := _panel(560)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 20)
+	p.add_child(v)
+	v.add_child(_lbl("Give your pet a name!", 40, Color(1, 0.95, 0.6)))
+	var le := LineEdit.new()
+	le.text = str(_pd().get("name", "")) if keep_name else ""
+	le.placeholder_text = "Type a name"
+	le.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	le.max_length = 16
+	le.custom_minimum_size = Vector2(0, 90)
+	le.add_theme_font_size_override("font_size", 44)
+	v.add_child(le)
+	var ok := _icon_btn("", "Next", Color(0.55, 1, 0.3), func():
+		var n := le.text.strip_edges()
+		if n == "":
+			return
+		naming_name = n
+		_naming_voice_step())
+	ok.custom_minimum_size = Vector2(0, 90)
+	v.add_child(ok)
+
+
+func _naming_voice_step() -> void:
+	naming_step = 0
+	naming_feats = []
+	var p := _panel(520)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 20)
+	p.add_child(v)
+	v.add_child(_lbl("Teach %s its name" % naming_name, 38, Color(1, 0.95, 0.6)))
+	naming_lbl = _lbl("", 32)
+	v.add_child(naming_lbl)
+	var skip := _icon_btn("", "Skip", Color(0.6, 0.6, 0.8), func(): _finish_naming())
+	skip.custom_minimum_size = Vector2(0, 76)
+	v.add_child(skip)
+	_naming_prompt()
+	state = "listen"; rec = PackedVector2Array()
+
+
+func _naming_prompt() -> void:
+	if naming_lbl:
+		naming_lbl.text = "Say \"%s\" out loud\n(%d of 2)" % [naming_name, naming_step + 1] if mic_ok else "Microphone is off - tap Skip"
+
+
+func _naming_got(samples: PackedFloat32Array) -> void:
+	var f := NM.features(NM.prepare(samples, AudioServer.get_mix_rate()))
+	if f.size() < 12:
+		naming_lbl.text = "Didn't catch that, say \"%s\" again" % naming_name
+		return
+	naming_feats.append(f)
+	naming_step += 1
+	_play("happy", 0.1)
+	if naming_step >= 2:
+		_finish_naming()
+	else:
+		_naming_prompt()
+
+
+func _finish_naming() -> void:
+	var d := _pd()
+	d["name"] = naming_name if naming_name != "" else str(d.get("name", PETS[pet_id]["title"]))
+	if naming_feats.size() == 2:
+		var vv := []
+		for f in naming_feats:
+			var arr := []
+			for fr in f:
+				arr.append(Array(fr))
+			vv.append(arr)
+		d["voice"] = vv
+	_save()
+	_load_voice_name()
+	_close_popup()
+	mode = "front"; idle_front_t = 0.0; state = "listen"
+	_refresh_ui()
+	_play("happy", 0.1)
+
+
+func _load_voice_name() -> void:
+	name_templates = []
+	for t in _pd().get("voice", []):
+		var f := []
+		for fr in t:
+			f.append(PackedFloat32Array(fr))
+		name_templates.append(f)
+	if name_templates.size() == 2:
+		var d := NM.dtw(name_templates[0], name_templates[1])
+		name_limit = clampf(d * 2.0, 10.0, 18.0)
+
+
+# ================================================================= behaviour
+func _action(key: String, dur: float) -> void:
+	if mode == "naming" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
+		return
+	if mode == "sleep":
+		_wake()
+		return
+	if key == "call":
+		_call_pet()
+		return
+	if mode != "front":
+		_call_pet()
+		return
 	if state == "talk":
 		return
-	_play(a, 0.15)
+	idle_front_t = 0.0
+	_play(key, 0.15)
 	if dur > 0.0:
 		state = "busy"; busy_t = dur
 
 
-# ---------------------------------------------------------------- touch
+func _call_pet() -> void:
+	if mode == "roam":
+		mode = "going_front"
+		move_target = FRONT
+		move_speed = 0.8
+		_play("run", 0.2)
+		anim.speed_scale = 1.7
+	elif mode == "front":
+		_play("happy", 0.15); state = "busy"; busy_t = 1.5
+
+
+func _go_front_instant() -> void:
+	if pet:
+		pet.position = FRONT; pet.rotation.y = 0.0
+		mode = "front"; _play("idle")
+
+
+func _start_roam() -> void:
+	mode = "roam"
+	roam_wait = 0.0
+	_pick_roam_target()
+
+
+func _pick_roam_target() -> void:
+	move_target = Vector3(randf_range(ROAM_MIN.x, ROAM_MAX.x), 0, randf_range(ROAM_MIN.z, ROAM_MAX.z))
+	move_speed = 0.38
+	_play("walk", 0.3)
+
+
+func _care(k: String) -> void:
+	if mode == "naming" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
+		return
+	if mode == "sleep":
+		_wake()
+		return
+	if mode != "front":
+		_call_pet()
+		return
+	if state == "talk" or state == "busy":
+		return
+	idle_front_t = 0.0
+	var d := _pd()
+	match k:
+		"food", "drink":
+			held_item.texture = load("res://ui/ic_food.png" if k == "food" else "res://ui/ic_drink.png")
+			held_item.visible = true
+			var mouth := _bone_screen("Jaw") if jaw >= 0 else _bone_screen("Head")
+			held_item.position = Vector2(360, 1000) - held_item.size * 0.5
+			var tw := create_tween()
+			tw.tween_property(held_item, "position", mouth - held_item.size * 0.5 + Vector2(0, 20), 0.6).set_trans(Tween.TRANS_QUAD)
+			tw.tween_callback(func(): chew_t = 2.0)
+			tw.tween_property(held_item, "scale", Vector2(0.2, 0.2), 2.0)
+			tw.tween_callback(func():
+				held_item.visible = false; held_item.scale = Vector2.ONE
+				_play("happy", 0.2))
+			_play("eat" if _has_anim("eat") else "happy", 0.2)
+			state = "busy"; busy_t = 3.2
+			d[k] = minf(100.0, float(d[k]) + 35.0)
+		"clean":
+			var c := _bone_screen("Spine1")
+			bubbles.position = c + Vector2(0, 80)
+			bubbles.emitting = true
+			_play("dance", 0.2)
+			state = "busy"; busy_t = 3.0
+			get_tree().create_timer(2.6).timeout.connect(func(): bubbles.emitting = false)
+			d[k] = minf(100.0, float(d[k]) + 50.0)
+		"sleep":
+			mode = "sleep"
+			state = "busy"
+			_play("sleep" if _has_anim("sleep") else "idle", 0.5)
+			anim.speed_scale = 0.4
+			zzz.visible = true
+			var h := _bone_screen("Head")
+			zzz.position = h + Vector2(40, -140)
+			create_tween().tween_property(overlay, "color:a", 0.62, 1.2)
+	_save()
+	_refresh_ui()
+	_check_rating()
+
+
+func _wake() -> void:
+	if mode != "sleep":
+		return
+	mode = "front"; state = "listen"; idle_front_t = 0.0
+	anim.speed_scale = 1.0
+	zzz.visible = false
+	create_tween().tween_property(overlay, "color:a", 0.0, 0.6)
+	_play("happy", 0.3)
+	_save()
+
+
+func _check_rating() -> void:
+	if save.get("rated_prompt", false):
+		return
+	var d := _pd()
+	for k in DECAY_H:
+		if float(d.get(k, 0.0)) < 90.0:
+			return
+	save["rated_prompt"] = true
+	_save()
+	get_tree().create_timer(3.5).timeout.connect(_show_rating)
+
+
+func _show_rating() -> void:
+	if popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
+		return
+	var p := _panel(520)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 18)
+	p.add_child(v)
+	v.add_child(_lbl("%s is super happy!" % str(_pd().get("name", "")), 38, Color(1, 0.95, 0.6)))
+	v.add_child(_lbl("★★★★★", 72, Color(1, 0.82, 0.2)))
+	v.add_child(_lbl("قيّمنا في جوجل إذا أعجبك التطبيق", 30))
+	var rb := _icon_btn("", "Rate us", Color(1, 0.8, 0.2), func():
+		OS.shell_open(PLAY_URL); _close_popup())
+	rb.custom_minimum_size = Vector2(0, 84)
+	v.add_child(rb)
+	var later := _icon_btn("", "Later", Color(0.6, 0.6, 0.8), _close_popup)
+	later.custom_minimum_size = Vector2(0, 70)
+	v.add_child(later)
+
+
+# ================================================================= frame
+func _process(delta: float) -> void:
+	if not anim:
+		return
+	anim.advance(delta)
+	_update_audio(delta)
+	_update_move(delta)
+	_update_jaw(delta)
+	shadow.position = Vector3(pet.position.x, 0.005, pet.position.z)
+	if mode == "sleep":
+		var d := _pd()
+		d["sleep"] = minf(100.0, float(d["sleep"]) + delta * 12.0)
+		meters["sleep"].value = d["sleep"]
+		zzz.modulate.a = 0.6 + 0.4 * sin(Time.get_ticks_msec() * 0.004)
+		if d["sleep"] >= 100.0:
+			_wake(); _check_rating()
+	if state == "busy" and mode == "front":
+		busy_t -= delta
+		if busy_t <= 0.0:
+			state = "listen"
+			if anim.current_animation in [A.get("dance"), A.get("sing"), A.get("eat")]:
+				_play("idle")
+	# front pet wanders off if nobody plays with it for a while
+	if mode == "front" and state == "listen" and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP:
+		idle_front_t += delta
+		if idle_front_t > 25.0:
+			_start_roam()
+	var nm := str(_pd().get("name", "pet")) if pet_id != "" else ""
+	match mode:
+		"roam": status_lbl.text = "Call \"%s\"!" % nm
+		"going_front": status_lbl.text = ""
+		"sleep": status_lbl.text = "Shh... sleeping (tap to wake)"
+		"naming": status_lbl.text = ""
+		_:
+			match state:
+				"listen": status_lbl.text = "Talk to me!" if mic_ok else ""
+				"record": status_lbl.text = "Listening..."
+				_: status_lbl.text = ""
+	# gentle reminders when a need is low
+	_decay_live(delta)
+
+
+var _decay_acc := 0.0
+func _decay_live(delta: float) -> void:
+	_decay_acc += delta
+	if _decay_acc < 5.0 or pet_id == "":
+		return
+	_decay_acc = 0.0
+	_decay_needs()
+	_refresh_ui()
+	for k in meters:
+		meters[k].modulate = Color(1, 0.6, 0.6) if meters[k].value < 25.0 else Color.WHITE
+
+
+func _update_move(delta: float) -> void:
+	if mode != "roam" and mode != "going_front":
+		return
+	var to := move_target - pet.position; to.y = 0
+	var dist := to.length()
+	if dist < 0.05:
+		if mode == "going_front":
+			anim.speed_scale = 1.0
+			mode = "front"; idle_front_t = 0.0; state = "busy"; busy_t = 1.6
+			pet.rotation.y = 0.0
+			_play("happy", 0.2)
+		else:
+			if roam_wait <= 0.0:
+				roam_wait = randf_range(2.0, 5.0)
+				_play("idle", 0.3)
+			roam_wait -= delta
+			if roam_wait <= 0.0:
+				_pick_roam_target()
+		return
+	var dir := to / dist
+	pet.position += dir * minf(dist, move_speed * delta)
+	var yaw := atan2(dir.x, dir.z)
+	pet.rotation.y = lerp_angle(pet.rotation.y, yaw, minf(1.0, delta * 8.0))
+
+
+func _update_jaw(delta: float) -> void:
+	if jaw < 0:
+		return
+	var target := 0.0
+	if state == "talk" and voice and voice.playing and env_curve.size() > 0:
+		talk_t += delta * PET_PITCH
+		var i := int(talk_t * ENV_RATE)
+		if i < env_curve.size():
+			target = env_curve[i]
+	if chew_t > 0.0:
+		chew_t -= delta
+		target = 0.5 + 0.5 * sin(chew_t * 18.0)
+	var spd := 25.0 if target > jaw_open else 14.0
+	jaw_open = lerpf(jaw_open, target, minf(1.0, delta * spd))
+	# fully closed at -45 deg, open at +2 deg around the jaw hinge
+	var ang := deg_to_rad(lerpf(-45.0, 2.0, jaw_open))
+	var pose := jaw_rest * Transform3D(Basis(jaw_axis, ang), Vector3.ZERO)
+	skel.set_bone_pose_rotation(jaw, pose.basis.get_rotation_quaternion())
+
+
+# ================================================================= touch
 func _unhandled_input(event: InputEvent) -> void:
 	var pos := Vector2.ZERO
 	if event is InputEventScreenTouch and event.pressed:
@@ -189,30 +894,36 @@ func _unhandled_input(event: InputEvent) -> void:
 		pos = event.position
 	else:
 		return
-	if state == "talk":
+	if not pet or mode == "naming":
 		return
-	# figure out which body part was tapped using bone screen positions
+	if mode == "sleep":
+		_wake(); return
+	if mode == "roam":
+		_call_pet(); return
+	if state == "talk" or mode != "front":
+		return
 	var head := _bone_screen("Head")
 	var belly := _bone_screen("Spine1")
 	var feet := (_bone_screen("LeftFoot") + _bone_screen("RightFoot")) * 0.5
 	var scale_px := absf(head.y - feet.y)
-	if pos.distance_to(head) < scale_px * 0.28:
-		_play(A_HEAD, 0.1); state = "busy"; busy_t = 0.0
-	elif pos.distance_to(belly) < scale_px * 0.25:
-		_play(A_BELLY, 0.1); state = "busy"; busy_t = 0.0
+	idle_front_t = 0.0
+	if pos.distance_to(head) < scale_px * 0.3:
+		_play("head", 0.1); state = "busy"; busy_t = 2.0
+	elif pos.distance_to(belly) < scale_px * 0.28:
+		_play("belly", 0.1); state = "busy"; busy_t = 2.0
 	elif pos.distance_to(feet) < scale_px * 0.2:
-		_play(A_SAD, 0.2); state = "busy"; busy_t = 2.5
+		_play("sad", 0.2); state = "busy"; busy_t = 2.5
 
 
-func _bone_screen(name: String) -> Vector2:
-	var b := skel.find_bone(name)
+func _bone_screen(bname: String) -> Vector2:
+	var b := skel.find_bone(bname)
 	if b < 0:
 		return Vector2(-9999, -9999)
 	var p := skel.global_transform * skel.get_bone_global_pose(b).origin
 	return cam.unproject_position(p)
 
 
-# ---------------------------------------------------------------- audio
+# ================================================================= audio
 func _start_audio() -> void:
 	if OS.get_name() == "Android":
 		get_tree().on_request_permissions_result.connect(func(perm: String, granted: bool):
@@ -222,7 +933,6 @@ func _start_audio() -> void:
 	var idx := AudioServer.bus_count
 	AudioServer.add_bus(idx)
 	AudioServer.set_bus_name(idx, "Mic")
-	# keep the bus processing (a muted bus may skip its effects); just make it silent
 	AudioServer.set_bus_volume_db(idx, -80.0)
 	AudioServer.set_bus_send(idx, "Master")
 	cap = AudioEffectCapture.new()
@@ -237,26 +947,15 @@ func _start_audio() -> void:
 	voice.pitch_scale = PET_PITCH
 	add_child(voice)
 	voice.finished.connect(func():
-		state = "listen"; cap.clear_buffer(); _play(A_IDLE))
+		state = "listen"; cap.clear_buffer(); _play("idle"))
 	mic_ok = true
+	_naming_prompt()
 
 
-func _process(delta: float) -> void:
-	anim.advance(delta)
-	_update_audio(delta)
-	_update_jaw(delta)
-	if state == "busy":
-		busy_t -= delta
-		if busy_t <= 0.0 and not anim.current_animation in [A_HEAD, A_BELLY, A_JUMP]:
-			state = "listen"
-			_play(A_IDLE)
-		elif busy_t <= 0.0 and not anim.is_playing():
-			state = "listen"
-	match state:
-		"listen": status_lbl.text = "Talk to me!" if mic_ok else ""
-		"record": status_lbl.text = "Listening..."
-		"talk": status_lbl.text = ""
-		_: status_lbl.text = ""
+func _listening() -> bool:
+	if mode == "naming":
+		return naming_lbl != null and is_instance_valid(naming_lbl)
+	return mode in ["front", "roam"] and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP
 
 
 func _update_audio(delta: float) -> void:
@@ -266,7 +965,9 @@ func _update_audio(delta: float) -> void:
 	if n <= 0:
 		return
 	var buf := cap.get_buffer(n)
-	if state == "talk" or state == "busy":
+	if state == "talk" or (state == "busy" and mode != "naming") or not _listening():
+		if state == "record":
+			state = "listen"
 		return
 	var s := 0.0
 	for f in buf:
@@ -274,30 +975,50 @@ func _update_audio(delta: float) -> void:
 	var rms := sqrt(s / max(1, buf.size()))
 	if state == "listen":
 		noise_floor = lerpf(noise_floor, rms, 0.02) if rms < noise_floor * 3.0 else noise_floor
-		TALK_THRESHOLD = clampf(noise_floor * 3.0, 0.006, 0.05)
-	if level_bar:
-		level_bar.value = clampf(rms / 0.08, 0.0, 1.0) * 100.0
-	if state == "listen":
-		if rms > TALK_THRESHOLD:
+		talk_threshold = clampf(noise_floor * 3.0, 0.006, 0.05)
+		if rms > talk_threshold:
 			state = "record"; rec = PackedVector2Array(); quiet_t = 0.0
 			rec.append_array(buf)
 	elif state == "record":
 		rec.append_array(buf)
-		quiet_t = quiet_t + delta if rms < TALK_THRESHOLD * 0.6 else 0.0
+		quiet_t = quiet_t + delta if rms < talk_threshold * 0.6 else 0.0
 		var secs := rec.size() / AudioServer.get_mix_rate()
 		if quiet_t > SILENCE_END or secs > MAX_REC:
+			state = "listen"
 			if secs - quiet_t > 0.25:
-				_talk_back()
-			else:
-				state = "listen"
+				_on_utterance()
 
 
-func _talk_back() -> void:
+func _mono(keep: int) -> PackedFloat32Array:
+	var m := PackedFloat32Array(); m.resize(keep)
+	for i in keep:
+		m[i] = rec[i].x
+	return m
+
+
+func _on_utterance() -> void:
 	var rate := AudioServer.get_mix_rate()
-	var keep := int(rec.size() - quiet_t * rate * 0.7)
-	keep = clampi(keep, 1, rec.size())
+	var keep := clampi(int(rec.size() - quiet_t * rate * 0.7), 1, rec.size())
+	if mode == "naming":
+		_naming_got(_mono(keep))
+		return
+	var heard_name := false
+	if name_templates.size() == 2 and keep / rate < 2.5:
+		var f := NM.features(NM.prepare(_mono(keep), rate))
+		var d := minf(NM.dtw(f, name_templates[0]), NM.dtw(f, name_templates[1]))
+		heard_name = d < name_limit
+	if mode == "roam":
+		if heard_name:
+			_call_pet()
+		return
+	if heard_name:
+		idle_front_t = 0.0
+	_talk_back(keep)
+
+
+func _talk_back(keep: int) -> void:
+	var rate := AudioServer.get_mix_rate()
 	var data := PackedByteArray(); data.resize(keep * 2)
-	# normalise volume
 	var peak := 0.001
 	for i in keep:
 		peak = maxf(peak, absf(rec[i].x))
@@ -311,7 +1032,6 @@ func _talk_back() -> void:
 		acc += v * v
 		if (i + 1) % step == 0:
 			env_curve.append(sqrt(acc / step)); acc = 0.0
-	# normalise the mouth curve: loud syllables open fully, pauses close
 	var emax := 0.0001
 	for e in env_curve:
 		emax = maxf(emax, e)
@@ -325,23 +1045,6 @@ func _talk_back() -> void:
 	voice.stream = wav
 	state = "talk"
 	talk_t = 0.0
-	_play(A_HAPPY, 0.2)
+	idle_front_t = 0.0
+	_play("happy", 0.2)
 	voice.play()
-
-
-func _update_jaw(delta: float) -> void:
-	if jaw < 0:
-		return
-	var target := 0.0
-	if state == "talk" and voice.playing and env_curve.size() > 0:
-		talk_t += delta * PET_PITCH
-		var i := int(talk_t * ENV_RATE)
-		if i < env_curve.size():
-			target = env_curve[i]
-	# open fast, close a bit slower so syllables read clearly
-	var spd := 25.0 if target > jaw_open else 14.0
-	jaw_open = lerpf(jaw_open, target, minf(1.0, delta * spd))
-	# fully closed at -45 deg, open at +2 deg around the jaw hinge
-	var ang := deg_to_rad(lerpf(-45.0, 2.0, jaw_open))
-	var pose := jaw_rest * Transform3D(Basis(jaw_axis, ang), Vector3.ZERO)
-	skel.set_bone_pose_rotation(jaw, pose.basis.get_rotation_quaternion())
