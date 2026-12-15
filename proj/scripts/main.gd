@@ -27,6 +27,7 @@ var jaw := -1
 var jaw_rest: Transform3D
 var jaw_axis := Vector3.RIGHT
 var jaw_open := 0.0
+var talk_t := 0.0
 var cam: Camera3D
 var ui: Control
 var status_lbl: Label
@@ -307,9 +308,15 @@ func _talk_back() -> void:
 	for i in keep:
 		var v := clampf(rec[i].x * gain, -1.0, 1.0)
 		data.encode_s16(i * 2, int(v * 32767))
-		acc += absf(v)
+		acc += v * v
 		if (i + 1) % step == 0:
-			env_curve.append(acc / step); acc = 0.0
+			env_curve.append(sqrt(acc / step)); acc = 0.0
+	# normalise the mouth curve: loud syllables open fully, pauses close
+	var emax := 0.0001
+	for e in env_curve:
+		emax = maxf(emax, e)
+	for k in env_curve.size():
+		env_curve[k] = clampf((env_curve[k] / emax - 0.12) / 0.55, 0.0, 1.0)
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = int(rate)
@@ -317,6 +324,7 @@ func _talk_back() -> void:
 	wav.data = data
 	voice.stream = wav
 	state = "talk"
+	talk_t = 0.0
 	_play(A_HAPPY, 0.2)
 	voice.play()
 
@@ -326,11 +334,14 @@ func _update_jaw(delta: float) -> void:
 		return
 	var target := 0.0
 	if state == "talk" and voice.playing and env_curve.size() > 0:
-		var i := int(voice.get_playback_position() * ENV_RATE)
+		talk_t += delta * PET_PITCH
+		var i := int(talk_t * ENV_RATE)
 		if i < env_curve.size():
-			target = clampf(env_curve[i] * 4.0, 0.0, 1.0)
-	jaw_open = lerpf(jaw_open, target, minf(1.0, delta * 18.0))
-	# closed at -30 deg, open at +8 deg around the jaw hinge
-	var ang := deg_to_rad(lerpf(-30.0, 8.0, jaw_open))
+			target = env_curve[i]
+	# open fast, close a bit slower so syllables read clearly
+	var spd := 25.0 if target > jaw_open else 14.0
+	jaw_open = lerpf(jaw_open, target, minf(1.0, delta * spd))
+	# fully closed at -45 deg, open at +2 deg around the jaw hinge
+	var ang := deg_to_rad(lerpf(-45.0, 2.0, jaw_open))
 	var pose := jaw_rest * Transform3D(Basis(jaw_axis, ang), Vector3.ZERO)
 	skel.set_bone_pose_rotation(jaw, pose.basis.get_rotation_quaternion())
