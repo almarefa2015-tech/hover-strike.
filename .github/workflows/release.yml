@@ -1,0 +1,78 @@
+name: Release build (AAB + APK with ads)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Editor settings, templates, temporary keystore
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates/
+          mv /root/.local/share/godot/export_templates/4.3.stable ~/.local/share/godot/export_templates/4.3.stable || true
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore /tmp/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          keytool -keyalg RSA -genkeypair -alias tmp -keypass tmp123 -keystore /tmp/tmp.keystore -storepass tmp123 -dname "CN=tmp" -validity 9999 -deststoretype pkcs12
+          mkdir -p ~/.config/godot
+          godot --headless -e --quit || true
+          SETTINGS=$(ls ~/.config/godot/editor_settings-4*.tres | head -1)
+          echo "export/android/android_sdk_path = \"$ANDROID_HOME\"" >> $SETTINGS
+          echo "export/android/java_sdk_path = \"/usr/lib/jvm/java-17-openjdk-amd64\"" >> $SETTINGS
+          echo "export/android/debug_keystore = \"/tmp/debug.keystore\"" >> $SETTINGS
+          echo "export/android/debug_keystore_user = \"androiddebugkey\"" >> $SETTINGS
+          echo "export/android/debug_keystore_pass = \"android\"" >> $SETTINGS
+
+      - name: AdMob Android plugin binaries
+        working-directory: proj
+        run: |
+          mkdir -p addons/admob/android/bin
+          ok=""
+          for tag in v4.0.1 v4.1.0 v4.0.3 v4.0.2; do
+            url="https://github.com/poingstudios/godot-admob-android/releases/download/$tag/poing-godot-admob-android-v4.3.0.zip"
+            if curl -fsSL "$url" -o /tmp/admob.zip; then echo "got $tag"; ok=1; break; fi
+          done
+          test -n "$ok"
+          unzip -o /tmp/admob.zip -d addons/admob/android/bin
+          find addons/admob/android/bin | head -30
+
+      - name: Import and install Android build template
+        working-directory: proj
+        run: |
+          godot --headless --import >/dev/null 2>&1 || true
+          godot --headless --install-android-build-template --quit || true
+          ls android/build | head
+          M=android/build/AndroidManifest.xml
+          grep -q 'xmlns:tools' $M || sed -i 's#<manifest #<manifest xmlns:tools="http://schemas.android.com/tools" #' $M
+          grep -q 'AD_ID' $M || sed -i 's#</manifest>#    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove"/>\n</manifest>#' $M
+          tail -5 $M
+          grep -n "compileSdk\|targetSdk\|minSdk" android/build/config.gradle | head
+
+      - name: Export AAB and APK
+        working-directory: proj
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /tmp/tmp.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: tmp
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: tmp123
+        run: |
+          mkdir -p build
+          godot --headless --export-release "AndroidRelease" build/naughtytank.aab 2>&1 | tail -40
+          godot --headless --export-debug "AndroidGradleAPK" build/naughtytank.apk 2>&1 | tail -20
+          ls -la build
+          test -s build/naughtytank.aab
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: release-${{ github.run_number }}
+          name: Naughty Tank release build ${{ github.run_number }}
+          prerelease: true
+          files: |
+            proj/build/naughtytank.aab
+            proj/build/naughtytank.apk

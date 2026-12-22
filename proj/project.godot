@@ -27,3 +27,7 @@ lights_and_shadows/directional_shadow/size.mobile=2048
 
 [autoload]
 Game="*res://scripts/game.gd"
+Ads="*res://scripts/ads.gd"
+
+[editor_plugins]
+enabled=PackedStringArray("res://addons/admob/plugin.cfg")

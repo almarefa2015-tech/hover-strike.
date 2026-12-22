@@ -181,7 +181,7 @@ func _on_finished(won: bool) -> void:
 		Game.level = 1 if Game.level >= Game.MAX_STAGE else Game.level + 1
 		Game.best_level = maxi(Game.best_level, Game.level)
 		Game.save_data()
-	show_menu()
+	Ads.between_stages(show_menu)
 
 
 static func _label(t: String, size: int, col := Color.WHITE) -> Label:
