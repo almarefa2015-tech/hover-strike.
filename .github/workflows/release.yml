@@ -36,10 +36,10 @@ jobs:
           ok=""
           for tag in v4.0.1 v4.1.0 v4.0.3 v4.0.2; do
             url="https://github.com/poingstudios/godot-admob-android/releases/download/$tag/poing-godot-admob-android-v4.3.0.zip"
-            if curl -fsSL "$url" -o /tmp/admob.zip; then echo "got $tag"; ok=1; break; fi
+            if wget -q "$url" -O /tmp/admob.zip || python3 -c "import urllib.request,sys;urllib.request.urlretrieve(sys.argv[1],'/tmp/admob.zip')" "$url"; then echo "got $tag"; ok=1; break; fi
           done
           test -n "$ok"
-          unzip -o /tmp/admob.zip -d addons/admob/android/bin
+          (command -v unzip >/dev/null && unzip -o /tmp/admob.zip -d addons/admob/android/bin) || python3 -c "import zipfile;zipfile.ZipFile('/tmp/admob.zip').extractall('addons/admob/android/bin')"
           find addons/admob/android/bin | head -30
 
       - name: Import and install Android build template
