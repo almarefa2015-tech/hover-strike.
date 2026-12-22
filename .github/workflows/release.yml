@@ -46,7 +46,10 @@ jobs:
         working-directory: proj
         run: |
           godot --headless --import >/dev/null 2>&1 || true
-          godot --headless --install-android-build-template --quit || true
+          mkdir -p android/build
+          python3 -c "import zipfile,os;zipfile.ZipFile(os.path.expanduser('~/.local/share/godot/export_templates/4.3.stable/android_source.zip')).extractall('android/build')"
+          echo "4.3.stable" > android/.build_version
+          touch android/build/.gdignore
           ls android/build | head
           M=android/build/AndroidManifest.xml
           grep -q 'xmlns:tools' $M || sed -i 's#<manifest #<manifest xmlns:tools="http://schemas.android.com/tools" #' $M
