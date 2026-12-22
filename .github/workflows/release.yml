@@ -47,7 +47,7 @@ jobs:
         run: |
           godot --headless --import >/dev/null 2>&1 || true
           mkdir -p android/build
-          python3 -c "import zipfile,os;zipfile.ZipFile(os.path.expanduser('~/.local/share/godot/export_templates/4.3.stable/android_source.zip')).extractall('android/build')"
+          unzip -q -o ~/.local/share/godot/export_templates/4.3.stable/android_source.zip -d android/build
           echo "4.3.stable" > android/.build_version
           touch android/build/.gdignore
           ls android/build | head
