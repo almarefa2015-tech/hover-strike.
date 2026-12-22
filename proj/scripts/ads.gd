@@ -3,8 +3,8 @@ extends Node
 ## request is child-directed, under age of consent and rated G (Families policy).
 ## Interstitials show between stages, at most once every MIN_GAP seconds.
 
-const APP_ID := "ca-app-pub-3940256099942544~3347511713"        # TODO real id
-const INTERSTITIAL_ID := "ca-app-pub-3940256099942544/1033173712"  # TODO real id
+const APP_ID := "ca-app-pub-2190356904946294~8324957271"
+const INTERSTITIAL_ID := "ca-app-pub-2190356904946294/1638606919"
 const MIN_GAP := 120.0
 
 var _ready_ok := false

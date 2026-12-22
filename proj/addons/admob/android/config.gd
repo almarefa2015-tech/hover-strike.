@@ -22,7 +22,7 @@
 
 const Library := preload("res://addons/admob/internal/exporters/android/library.gd")
 
-const APPLICATION_ID := "ca-app-pub-3940256099942544~3347511713" # Change to your own AdMob App ID when releasing your game.
+const APPLICATION_ID := "ca-app-pub-2190356904946294~8324957271"
 
 var libraries: Array[Library] = [
 	# Main Plugin
