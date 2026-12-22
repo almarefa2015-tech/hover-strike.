@@ -67,7 +67,7 @@ func open_store_page() -> void:
 
 ## Loads a GLB, scales it so its largest horizontal side is `size` metres,
 ## centres it and puts its lowest point at y = 0. Front of the models faces +Z.
-func make_model(name: String, size: float) -> Node3D:
+func make_model(name: String, size: float, view_dist := 0.0) -> Node3D:
 	var holder := Node3D.new()
 	var m: Node3D = load("res://models/%s.glb" % name).instantiate()
 	holder.add_child(m)
@@ -81,6 +81,8 @@ func make_model(name: String, size: float) -> Node3D:
 				xf = (n as Node3D).transform * xf
 			n = n.get_parent()
 		var a: AABB = xf * (mi as MeshInstance3D).mesh.get_aabb()
+		if view_dist > 0.0:
+			(mi as MeshInstance3D).visibility_range_end = view_dist
 		aabb = a if first else aabb.merge(a)
 		first = false
 	var s := size / maxf(maxf(aabb.size.x, aabb.size.z), 0.001)

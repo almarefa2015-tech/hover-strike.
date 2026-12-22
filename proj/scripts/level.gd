@@ -5,6 +5,10 @@ signal finished(won: bool)
 
 const MAP := 200.0            # half size of the playable area (metres)
 const CAM_OFFSET := Vector3(0, 19, -17)
+const SIGHT := 42.0            # enemies only notice the player this close (unless alerted)
+const PLAYER_RANGE := 95.0     # player aim assist reaches further than enemy sight
+const VIEW_DIST := 150.0       # meshes further than this are not drawn (performance)
+const BASE := Vector2(0, 110)
 
 ## Enemy / building definitions.
 ## size = model width, hp, r = collision radius, spd = move speed (0 = static),
@@ -129,14 +133,15 @@ func _build_world() -> void:
 	sun.rotation_degrees = Vector3(-52, 35, 0)
 	sun.light_energy = 0.9
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 120.0
+	sun.directional_shadow_max_distance = 75.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	add_child(sun)
 
 	_build_city_ground()
 
 	cam = Camera3D.new()
 	cam.fov = 55.0
-	cam.far = 600.0
+	cam.far = 260.0
 	add_child(cam)
 
 
@@ -231,7 +236,7 @@ func _spawn(kind: String, pos: Vector2, facing := PI) -> Node3D:
 		return null
 	var k: Dictionary = KINDS[kind]
 	var u := Node3D.new()
-	u.add_child(Game.make_model(kind, k["size"]))
+	u.add_child(Game.make_model(kind, k["size"], VIEW_DIST))
 	u.position = Vector3(pos.x, height(pos.x, pos.y) + float(k.get("fly", 0.0)), pos.y)
 	u.rotation.y = facing
 	u.set_meta("kind", kind)
@@ -281,13 +286,20 @@ func _build_base() -> void:
 		for p in [Vector2(-50, -88), Vector2(50, -88)]:
 			_spawn("bunker", b + p)
 	# defenders spread over the map: more tanks every stage
-	var defenders := ["scout_buggy", "scout_buggy", "enemy_tank", "enemy_tank", "missile_truck", "walker", "helicopter"]
+	var defenders := ["scout_buggy", "scout_buggy", "enemy_tank", "enemy_tank", "missile_truck", "walker"]
 	var extra: int = [0, 5, 10][stage - 1]
 	for i in extra:
-		defenders.append(["enemy_tank", "enemy_tank", "helicopter", "missile_truck", "walker"][i % 5])
+		defenders.append(["enemy_tank", "enemy_tank", "scout_buggy", "missile_truck", "walker"][i % 5])
 	for d in defenders:
 		var p := Vector2(rng.randf_range(-120, 120), rng.randf_range(-60, 70))
 		_spawn(d, p)
+	# helicopters only on the hard stages: parked on pads inside the base
+	var pads: Array = [[], [Vector2(-18, 20)], [Vector2(-18, 20), Vector2(18, 28)]][stage - 1]
+	for pad in pads:
+		var h := _spawn("helicopter", BASE + pad)
+		if h:
+			h.set_meta("parked", true)
+			h.position.y = height(h.position.x, h.position.z)
 	# weapon pickups along the way
 	_spawn_pickup("mgun", Vector2(-20, -140))
 	_spawn_pickup("freeze", Vector2(-80, -110))
@@ -299,15 +311,25 @@ func _build_base() -> void:
 		_spawn_pickup("health", hp)
 
 
+func _flying(u: Node3D) -> bool:
+	return KINDS[u.get_meta("kind")].has("fly") and not u.get_meta("parked", false)
+
+
+## An enemy that gets hit (and its friends nearby) hunts the player down.
+func _alert(u: Node3D) -> void:
+	if u.get_meta("alert", false):
+		return
+	u.set_meta("alert", true)
+	u.set_meta("parked", false)
+	for o: Node3D in units:
+		if o != u and KINDS[o.get_meta("kind")].has("rng") and (o.position - u.position).length() < 30.0:
+			o.set_meta("alert", true)
+			o.set_meta("parked", false)
+
+
 func _spawn_pickup(kind: String, pos: Vector2) -> void:
 	var p := Node3D.new()
 	var col: Color = Color(0.3, 1.0, 0.4) if kind == "health" else Game.WEAPONS[kind]["color"]
-	var l := OmniLight3D.new()
-	l.light_color = col
-	l.light_energy = 2.0
-	l.omni_range = 8.0
-	l.position.y = 2.2
-	p.add_child(l)
 	var ring := CPUParticles3D.new()
 	ring.amount = 24
 	ring.lifetime = 1.2
@@ -671,7 +693,7 @@ func _update_player(dt: float) -> void:
 	# push out of buildings / static units
 	for u: Node3D in units:
 		var r: float = KINDS[u.get_meta("kind")]["r"]
-		if r <= 0.0 or KINDS[u.get_meta("kind")].has("fly"):
+		if r <= 0.0 or _flying(u):
 			continue
 		var d := Vector2(np.x - u.position.x, np.z - u.position.z)
 		var minr := r + 3.0
@@ -712,9 +734,9 @@ func _aim_target() -> Node3D:
 	for u: Node3D in units:
 		var d := Vector2(u.position.x - player.position.x, u.position.z - player.position.z)
 		var dist := d.length()
-		if dist > 75.0 or dist < 0.1:
+		if dist > PLAYER_RANGE or dist < 0.1:
 			continue
-		var flying: bool = KINDS[u.get_meta("kind")].has("fly")
+		var flying: bool = _flying(u)
 		var ang := absf(fwd.angle_to(d / dist))
 		if ang > (0.35 if flying else 0.2):
 			continue
@@ -1092,7 +1114,7 @@ func _update_shots(dt: float) -> void:
 		var hit := false
 		if s["mine"]:
 			for u: Node3D in units:
-				if KINDS[u.get_meta("kind")].has("fly") and s.get("kind", "") != "missile":
+				if _flying(u) and s.get("kind", "") != "missile":
 					continue
 				var r: float = maxf(KINDS[u.get_meta("kind")]["r"], 3.0)
 				var c: Vector3 = u.position + Vector3.UP * 2.0
@@ -1131,7 +1153,7 @@ func _explode_shot(s: Dictionary) -> void:
 		_explosion(p, splash * 0.6 + 1.0, s["col"])
 	if s["mine"]:
 		for u: Node3D in units.duplicate():
-			if KINDS[u.get_meta("kind")].has("fly") and s.get("kind", "") != "missile":
+			if _flying(u) and s.get("kind", "") != "missile":
 				continue
 			var d := (u.position + Vector3.UP * 2.0 - p).length() - float(KINDS[u.get_meta("kind")]["r"])
 			if d < splash:
@@ -1170,6 +1192,7 @@ func _damage(u: Node3D, d: float) -> void:
 		return
 	var hp: float = u.get_meta("hp") - d
 	u.set_meta("hp", hp)
+	_alert(u)
 	if hp <= 0.0:
 		_destroy(u)
 
@@ -1225,22 +1248,37 @@ func _update_units(dt: float) -> void:
 		var to := ppos - u.position
 		var dist := Vector2(to.x, to.z).length()
 		var spd: float = k["spd"] * slow
-		if spd > 0.0 and dist < 150.0:
+		var alert: bool = u.get_meta("alert", false)
+		var parked: bool = u.get_meta("parked", false)
+		# parked helicopters lift off when the player comes near the base
+		if parked and Vector2(ppos.x, ppos.z).distance_to(BASE) < 85.0:
+			_alert(u)
+			parked = false
+			alert = true
+		if parked:
+			u.set_meta("cd", 1.0)
+			continue
+		if not alert and dist < SIGHT:
+			alert = true
+			u.set_meta("alert", true)
+		if spd > 0.0 and alert:
 			var want := atan2(to.x, to.z)
-			if k.has("fly"):
+			if k.has("fly") and dist < float(k["rng"]) * 0.7:
 				want += 0.6   # helicopters circle around the player
 			u.rotation.y = lerp_angle(u.rotation.y, want, 1.0 - exp(-2.5 * dt))
-			if dist > float(k["rng"]) * 0.6 or k.has("fly"):
+			# close in until well inside its own range, then fight
+			if dist > float(k["rng"]) * 0.5 or k.has("fly"):
 				var f := Vector3(sin(u.rotation.y), 0, cos(u.rotation.y))
 				u.position += f * spd * dt
 				if not k.has("fly"):
 					var up := _push_props(Vector2(u.position.x, u.position.z), float(k["r"]))
 					u.position.x = up.x
 					u.position.z = up.y
+		if spd > 0.0:
 			var gy := height(u.position.x, u.position.z) + float(k.get("fly", 0.0))
-			u.position.y = lerpf(u.position.y, gy, 1.0 - exp(-8.0 * dt))
-		elif spd == 0.0 and dist < float(k["rng"]):
-			pass
+			u.position.y = lerpf(u.position.y, gy, 1.0 - exp(-(3.0 if k.has("fly") else 8.0) * dt))
+		if not alert:
+			continue
 		var cd: float = u.get_meta("cd") - dt * slow
 		if cd <= 0.0 and dist < float(k["rng"]) and (k.has("fly") or _clear_line(u.position, ppos, u)):
 			cd = float(k["rate"]) * rng.randf_range(0.8, 1.3)
@@ -1276,7 +1314,9 @@ func _update_units(dt: float) -> void:
 		if spawn_cd <= 0.0 and mobile < 12:
 			spawn_cd = 14.0 / diff
 			var kind: String = ["scout_buggy", "enemy_tank", "scout_buggy", "missile_truck"][rng.randi() % 4]
-			_spawn(kind, Vector2(factory.position.x, factory.position.z - 16))
+			var r := _spawn(kind, Vector2(factory.position.x, factory.position.z - 16))
+			if r:
+				r.set_meta("alert", true)   # reinforcements come hunting
 
 
 func _update_pickups(dt: float) -> void:
@@ -1517,7 +1557,7 @@ func _build_city() -> void:
 
 func _prop(kind: String, pos: Vector2, face: float, size := -1.0) -> void:
 	var sz: float = size if size > 0.0 else float(CITY[kind]["size"])
-	var holder := Game.make_model(kind, sz)
+	var holder := Game.make_model(kind, sz, VIEW_DIST)
 	holder.position = Vector3(pos.x, 0, pos.y)
 	# keep buildings axis aligned so the collision box matches
 	face = snappedf(face, PI * 0.5)
