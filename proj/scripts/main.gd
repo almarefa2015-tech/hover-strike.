@@ -19,7 +19,9 @@ const FOOD_PRICE := [5, 5, 8, 8, 0, 0]
 const SHIRT_COLORS := {"red": Color(0.9, 0.2, 0.25), "blue": Color(0.2, 0.45, 0.95), "yellow": Color(1, 0.82, 0.2),
 	"green": Color(0.3, 0.8, 0.4), "pink": Color(1, 0.5, 0.75), "purple": Color(0.6, 0.35, 0.9)}
 const SHIRT_PATTERNS := ["hibiscus", "palms", "waves", "pineapple", "flamingo", "shells"]
-const HATS := ["crown", "straw_hat", "cap"]
+const HATS := ["crown", "straw_hat"]
+# whole-body outfit models (the pet re-made in Hyper3D wearing it): id -> wardrobe tab
+const COSTUMES := {"cap": "hats", "keffiyeh": "hats", "tshirt": "shirts", "glasses": "glasses"}
 const GLASSES := ["heart_glasses", "star_glasses", "round_glasses"]
 const KITCHEN_POS := Vector3(0, 0.32, -3.3)
 const SAVE_PATH := "user://save.json"
@@ -74,6 +76,7 @@ var jaw := -1
 var jaw_rest: Transform3D
 var jaw_axis := Vector3.RIGHT
 var jaw_open := 0.0
+var jaw_deg := Vector2(-45.0, 2.0)
 var chew_t := 0.0
 var talk_t := 0.0
 var cam: Camera3D
@@ -113,6 +116,7 @@ var popup_layer: Control
 var bubbles: CPUParticles2D
 var held_item: TextureRect
 var room_bg: TextureRect
+var bg_quad: MeshInstance3D
 var table_fg: TextureRect
 var coin_lbl: Label
 var left_col: Control
@@ -184,6 +188,23 @@ func _decay_needs() -> void:
 
 
 # ================================================================= room
+func _sync_bg() -> void:
+	# fill the camera view with the room picture (keep aspect, cover)
+	if bg_quad == null or cam == null:
+		return
+	var tex: Texture2D = room_bg.texture
+	(bg_quad.material_override as StandardMaterial3D).albedo_texture = tex
+	var vs := get_viewport().get_visible_rect().size
+	var a := vs.x / maxf(1.0, vs.y)
+	var dist := 60.0
+	var h := 2.0 * dist * tan(deg_to_rad(cam.fov) * 0.5)
+	var w := h * a
+	var ta := float(tex.get_width()) / maxf(1.0, float(tex.get_height())) if tex else a
+	var size := Vector2(h * ta, h) if ta > a else Vector2(w, w / ta)
+	(bg_quad.mesh as QuadMesh).size = size
+	bg_quad.position = Vector3(0, 0, -dist)
+
+
 func _build_room() -> void:
 	var bg_layer := CanvasLayer.new(); bg_layer.layer = -1; add_child(bg_layer)
 	room_bg = TextureRect.new()
@@ -212,8 +233,10 @@ func _build_room() -> void:
 	world = Node3D.new(); add_child(world)
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_CANVAS
-	env.background_canvas_max_layer = -1
+	# the room picture is a quad far behind the pet: a canvas background turns off the
+	# depth buffer in the compatibility renderer, which breaks layered models (keffiyeh)
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.85, 0.8, 0.9)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(1.0, 0.95, 1.0)
 	env.ambient_light_energy = 0.6
@@ -233,6 +256,17 @@ func _build_room() -> void:
 	world.add_child(cam)
 	cam.position = Vector3(0, 1.3, 0)
 	cam.rotation_degrees = Vector3(-3, 0, 0)
+	room_bg.visible = false
+	bg_quad = MeshInstance3D.new()
+	bg_quad.mesh = QuadMesh.new()
+	var bm := StandardMaterial3D.new()
+	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	bg_quad.material_override = bm
+	bg_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cam.add_child(bg_quad)
+	get_viewport().size_changed.connect(_sync_bg)
+	_sync_bg()
 
 	# soft round contact shadow under the pet
 	shadow = MeshInstance3D.new()
@@ -259,10 +293,11 @@ func _switch_pet(id: String) -> void:
 	save["current"] = id
 	_decay_needs()
 	_save()
-	A = PETS[id]["anims"].duplicate()
+	var costume := _costume()
+	A = (STD_ANIMS if costume != "" else PETS[id]["anims"]).duplicate()
 	if pet:
 		pet.queue_free()
-	pet = load(PETS[id]["model"]).instantiate()
+	pet = load(_costume_path(id, costume) if costume != "" else PETS[id]["model"]).instantiate()
 	world.add_child(pet)
 	# normalise size so every pet is the same height
 	var aabb := AABB()
@@ -282,6 +317,10 @@ func _switch_pet(id: String) -> void:
 	for k in ["walk", "run", "dance", "jump", "happy"]:
 		_strip_root_motion(A.get(k, ""))
 	jaw = skel.find_bone("Jaw")
+	jaw_deg = Vector2(-45.0, 2.0)
+	if jaw < 0:
+		jaw = skel.find_bone("JawX")   # added by our script: rest pose is the closed mouth
+		jaw_deg = Vector2(0.0, 14.0)
 	if jaw >= 0:
 		jaw_rest = skel.get_bone_rest(jaw)
 		jaw_axis = (skel.get_bone_global_rest(jaw).basis.inverse() * Vector3.RIGHT).normalized()
@@ -292,7 +331,7 @@ func _switch_pet(id: String) -> void:
 	_play("idle")
 	ward = WARDROBE.new()
 	ward.setup(pet, skel)
-	if id == "panda":
+	if id == "panda" and costume == "":
 		ward.hat_zf = -0.1; ward.hat_yf = 0.35
 	_apply_outfit()
 	_load_voice_name()
@@ -891,6 +930,7 @@ func _open_kitchen(tab: String) -> void:
 	mode = "kitchen"
 	kitchen_tab = tab
 	room_bg.texture = load("res://ui/kitchen.jpg")
+	_sync_bg()
 	table_fg.visible = true
 	pet.position = KITCHEN_POS
 	pet.rotation.y = 0.0
@@ -907,6 +947,7 @@ func _close_kitchen() -> void:
 	panel_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	food_sprite.visible = false
 	room_bg.texture = load("res://ui/room.jpg")
+	_sync_bg()
 	table_fg.visible = false
 	pet.scale /= 1.25
 	shadow.visible = true
@@ -1086,6 +1127,10 @@ func _build_wardrobe_panel() -> void:
 	grid.add_theme_constant_override("h_separation", 10); grid.add_theme_constant_override("v_separation", 4)
 	sc.add_child(grid)
 	var outfit: Dictionary = _pd().get("outfit", {})
+	for cid in COSTUMES:
+		if COSTUMES[cid] == ward_tab and ResourceLoader.exists(_costume_path(pet_id, cid)):
+			var cbadge := "OK" if _owned("costume_" + cid) else "40"
+			grid.add_child(_item_cell(load("res://ui/costume_%s_%s.png" % [pet_id, cid]), cbadge, _costume() == cid, func(): _wear_costume(cid, 40)))
 	match ward_tab:
 		"shirts":
 			grid.add_child(_item_cell(null, "None", outfit.get("shirt", "") == "", func(): _wear("shirt", "", 0)))
@@ -1114,6 +1159,40 @@ func _build_wardrobe_panel() -> void:
 				grid.add_child(_item_cell(load("res://ui/acc_%s.png" % id), badge, outfit.get(slot, "") == id, func(): _wear(slot, id, price)))
 
 
+func _costume() -> String:
+	return str(_pd().get("outfit", {}).get("costume", ""))
+
+
+func _costume_path(pid: String, cid: String) -> String:
+	return "res://models/outfits/%s_%s.glb" % [pid, cid]
+
+
+func _wear_costume(cid: String, price: int) -> void:
+	var key := "costume_" + cid
+	if not _owned(key):
+		if int(save.get("coins", 50)) < price:
+			_toast("Not enough coins!")
+			return
+		_add_coins(-price)
+		var o: Array = save.get("owned", [])
+		o.append(key); save["owned"] = o
+	var d := _pd()
+	var outfit: Dictionary = d.get("outfit", {})
+	# a costume is the whole pet, so it replaces the other clothes
+	outfit = {"costume": "" if outfit.get("costume", "") == cid else cid}
+	d["outfit"] = outfit
+	_save()
+	_reload_in_wardrobe()
+
+
+func _reload_in_wardrobe() -> void:
+	var tab := ward_tab
+	_close_wardrobe()
+	_switch_pet(pet_id)
+	_open_wardrobe(tab)
+	_play("happy", 0.15)
+
+
 func _wear(slot: String, id: String, price: int) -> void:
 	if id != "" and slot != "shirt" and not ResourceLoader.exists("res://models/acc/%s.glb" % id):
 		_toast("Coming soon!")
@@ -1135,9 +1214,14 @@ func _unlock_and_wear(slot: String, id: String) -> void:
 		o.append(id); save["owned"] = o
 	var d := _pd()
 	var outfit: Dictionary = d.get("outfit", {})
+	var had_costume: bool = outfit.get("costume", "") != ""
 	outfit[slot] = id
+	outfit["costume"] = ""
 	d["outfit"] = outfit
 	_save()
+	if had_costume:
+		_reload_in_wardrobe()
+		return
 	_apply_outfit()
 	_play("happy", 0.15)
 	_build_wardrobe_panel()
@@ -1298,7 +1382,7 @@ func _update_jaw(delta: float) -> void:
 	var spd := 25.0 if target > jaw_open else 14.0
 	jaw_open = lerpf(jaw_open, target, minf(1.0, delta * spd))
 	# fully closed at -45 deg, open at +2 deg around the jaw hinge
-	var ang := deg_to_rad(lerpf(-45.0, 2.0, jaw_open))
+	var ang := deg_to_rad(lerpf(jaw_deg.x, jaw_deg.y, jaw_open))
 	var pose := jaw_rest * Transform3D(Basis(jaw_axis, ang), Vector3.ZERO)
 	skel.set_bone_pose_rotation(jaw, pose.basis.get_rotation_quaternion())
 

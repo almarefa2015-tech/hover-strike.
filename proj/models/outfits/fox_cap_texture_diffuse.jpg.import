@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://dhbe204g30v1g"
+path="res://.godot/imported/fox_cap_texture_diffuse.jpg-ce8259ad34adc67c551b85001153996e.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "8c6c59d07895f3208ec3c6c2474e2b94"
+}
+
+[deps]
+
+source_file="res://models/outfits/fox_cap_texture_diffuse.jpg"
+dest_files=["res://.godot/imported/fox_cap_texture_diffuse.jpg-ce8259ad34adc67c551b85001153996e.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1
