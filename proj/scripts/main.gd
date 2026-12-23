@@ -5,6 +5,23 @@ extends Node
 ## voice, reacts to taps, dances, and needs food, drink, sleep and a bath.
 
 const NM = preload("res://scripts/name_match.gd")
+const WARDROBE = preload("res://scripts/wardrobe.gd")
+
+# kitchen: 4 shelves x 6 items; the last two of each shelf are "watch an ad" specials
+const FOOD := {
+	"breakfast": ["pancakes", "cereal", "croissant", "toast", "fruit_salad", "orange_juice"],
+	"sweets": ["cake", "donut", "cupcake", "sundae", "lollipop", "cookies"],
+	"fastfood": ["burger", "pizza", "fries", "spaghetti", "chicken_sandwich", "chicken_leg"],
+	"fruit": ["apple", "banana", "watermelon", "grapes", "milk", "milkshake"],
+}
+const DRINKS := ["orange_juice", "milk", "milkshake"]
+const FOOD_PRICE := [5, 5, 8, 8, 0, 0]
+const SHIRT_COLORS := {"red": Color(0.9, 0.2, 0.25), "blue": Color(0.2, 0.45, 0.95), "yellow": Color(1, 0.82, 0.2),
+	"green": Color(0.3, 0.8, 0.4), "pink": Color(1, 0.5, 0.75), "purple": Color(0.6, 0.35, 0.9)}
+const SHIRT_PATTERNS := ["hibiscus", "palms", "waves", "pineapple", "flamingo", "shells"]
+const HATS := ["crown", "straw_hat", "cap"]
+const GLASSES := ["heart_glasses", "star_glasses", "round_glasses"]
+const KITCHEN_POS := Vector3(0, 0.32, -3.3)
 const SAVE_PATH := "user://save.json"
 const PLAY_URL := "https://play.google.com/store/apps/details?id=com.khaled.talkingpets"
 const SUPPORT_EMAIL := "eng.khaled.musician@gmail.com"
@@ -96,6 +113,17 @@ var popup_layer: Control
 var bubbles: CPUParticles2D
 var held_item: TextureRect
 var room_bg: TextureRect
+var table_fg: TextureRect
+var coin_lbl: Label
+var left_col: Control
+var right_col: Control
+var extra_btns: Control
+var panel_layer: Control
+var video_layer: CanvasLayer
+var video: VideoStreamPlayer
+var ads: Node
+var ward: RefCounted
+var food_sprite: TextureRect
 
 
 func _ready() -> void:
@@ -108,6 +136,8 @@ func _ready() -> void:
 	var intro: Control = load("res://scripts/intro.gd").new()
 	var layer := CanvasLayer.new(); layer.layer = 20
 	add_child(layer); layer.add_child(intro)
+	ads = load("res://scripts/ads.gd").new()
+	add_child(ads)
 	_build_room()
 	_build_ui(theme)
 	intro.done.connect(func():
@@ -162,6 +192,22 @@ func _build_room() -> void:
 	room_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	room_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg_layer.add_child(room_bg)
+
+	var fg_layer := CanvasLayer.new(); fg_layer.layer = 0; add_child(fg_layer)
+	table_fg = TextureRect.new()
+	table_fg.texture = load("res://ui/kitchen_table.png")
+	table_fg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	table_fg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	table_fg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	table_fg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	table_fg.visible = false
+	fg_layer.add_child(table_fg)
+	video_layer = CanvasLayer.new(); video_layer.layer = 30; add_child(video_layer)
+	video = VideoStreamPlayer.new()
+	video.set_anchors_preset(Control.PRESET_FULL_RECT)
+	video.expand = true
+	video.visible = false
+	video_layer.add_child(video)
 
 	world = Node3D.new(); add_child(world)
 	var we := WorldEnvironment.new()
@@ -244,6 +290,9 @@ func _switch_pet(id: String) -> void:
 	pet.rotation.y = 0.0
 	mode = "front"; idle_front_t = 0.0; state = "listen"
 	_play("idle")
+	ward = WARDROBE.new()
+	ward.setup(pet, skel)
+	_apply_outfit()
 	_load_voice_name()
 	_refresh_ui()
 	if str(_pd().get("name", "")) == "":
@@ -402,13 +451,50 @@ func _build_ui(theme: Theme) -> void:
 	ui.add_child(hb)
 
 	# side columns of glowing buttons (care on the left, play on the right)
+	# coins counter
+	var cbox := HBoxContainer.new()
+	cbox.position = Vector2(270, 236); cbox.size = Vector2(180, 56)
+	cbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	cbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(cbox)
+	var cic := TextureRect.new(); cic.texture = load("res://ui/coin.png")
+	cic.custom_minimum_size = Vector2(48, 48)
+	cic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	cic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	cbox.add_child(cic)
+	coin_lbl = Label.new()
+	coin_lbl.add_theme_font_size_override("font_size", 36)
+	coin_lbl.add_theme_color_override("font_color", Color(1, 0.9, 0.35))
+	coin_lbl.add_theme_color_override("font_outline_color", Color(0.4, 0.2, 0.0))
+	coin_lbl.add_theme_constant_override("outline_size", 10)
+	cbox.add_child(coin_lbl)
+
 	var left := VBoxContainer.new()
+	left_col = left
 	left.position = Vector2(10, 310); left.size = Vector2(136, 600)
 	left.add_theme_constant_override("separation", 10)
 	ui.add_child(left)
 	for spec in [["food", "food"], ["drink", "drink"], ["sleep", "sleep"], ["bath", "clean"]]:
 		left.add_child(_img_btn("res://ui/b_%s.png" % spec[0], func(): _care(spec[1])))
+	# toilet + wardrobe (use the glowing art when it exists)
+	extra_btns = HBoxContainer.new()
+	extra_btns.position = Vector2(170, 1150); extra_btns.size = Vector2(380, 110)
+	extra_btns.alignment = BoxContainer.ALIGNMENT_CENTER
+	extra_btns.add_theme_constant_override("separation", 90)
+	ui.add_child(extra_btns)
+	for spec in [["toilet", "Toilet", Color(1, 0.85, 0.2)], ["wardrobe", "Clothes", Color(0.7, 0.4, 1)]]:
+		var cb := func(): _care(spec[0])
+		var b: Control
+		if ResourceLoader.exists("res://ui/b_%s.png" % spec[0]):
+			b = _img_btn("res://ui/b_%s.png" % spec[0], cb)
+			b.custom_minimum_size = Vector2(110, 110)
+		else:
+			b = _icon_btn("", spec[1], spec[2], cb)
+			b.custom_minimum_size = Vector2(140, 76)
+			b.add_theme_font_size_override("font_size", 26)
+		extra_btns.add_child(b)
 	var right := VBoxContainer.new()
+	right_col = right
 	right.position = Vector2(720 - 146, 310); right.size = Vector2(136, 600)
 	right.add_theme_constant_override("separation", 10)
 	ui.add_child(right)
@@ -446,6 +532,19 @@ func _build_ui(theme: Theme) -> void:
 	held_item.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(held_item)
 
+	food_sprite = TextureRect.new()
+	food_sprite.custom_minimum_size = Vector2(170, 170)
+	food_sprite.size = Vector2(170, 170)
+	food_sprite.pivot_offset = Vector2(85, 150)
+	food_sprite.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	food_sprite.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	food_sprite.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	food_sprite.visible = false
+	ui.add_child(food_sprite)
+	panel_layer = Control.new(); panel_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(panel_layer)
+
 	popup_layer = Control.new(); popup_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(popup_layer)
@@ -458,6 +557,7 @@ func _refresh_ui() -> void:
 	for k in meters:
 		meters[k].value = float(d.get(k, 0.0))
 	name_lbl.text = str(d.get("name", ""))
+	coin_lbl.text = str(int(save.get("coins", 50)))
 
 
 # ---------------------------------------------------------------- popups
@@ -697,52 +797,365 @@ func _pick_roam_target() -> void:
 func _care(k: String) -> void:
 	if mode == "naming" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
 		return
+	if mode == "kitchen" or mode == "wardrobe" or mode == "video":
+		return
 	if mode == "sleep":
 		_wake()
 		return
 	if mode != "front":
 		_call_pet()
 		return
-	if state == "talk" or state == "busy":
+	if state == "talk":
 		return
 	idle_front_t = 0.0
-	var d := _pd()
 	match k:
-		"food", "drink":
-			held_item.texture = load("res://ui/ic_food.png" if k == "food" else "res://ui/ic_drink.png")
-			held_item.visible = true
-			var mouth := _bone_screen("Jaw") if jaw >= 0 else _bone_screen("Head")
-			held_item.position = Vector2(360, 1000) - held_item.size * 0.5
-			var tw := create_tween()
-			tw.tween_property(held_item, "position", mouth - held_item.size * 0.5 + Vector2(0, 20), 0.6).set_trans(Tween.TRANS_QUAD)
-			tw.tween_callback(func(): chew_t = 2.0)
-			tw.tween_property(held_item, "scale", Vector2(0.2, 0.2), 2.0)
-			tw.tween_callback(func():
-				held_item.visible = false; held_item.scale = Vector2.ONE
-				_play("happy", 0.2))
-			_play("eat" if _has_anim("eat") else "happy", 0.2)
-			state = "busy"; busy_t = 3.2
-			d[k] = minf(100.0, float(d[k]) + 35.0)
-		"clean":
-			var c := _bone_screen("Spine1")
-			bubbles.position = c + Vector2(0, 80)
-			bubbles.emitting = true
-			_play("dance", 0.2)
-			state = "busy"; busy_t = 3.0
-			get_tree().create_timer(2.6).timeout.connect(func(): bubbles.emitting = false)
-			d[k] = minf(100.0, float(d[k]) + 50.0)
-		"sleep":
-			mode = "sleep"
-			state = "busy"
-			_play("sleep" if _has_anim("sleep") else "idle", 0.5)
-			anim.speed_scale = 0.4
-			zzz.visible = true
-			var h := _bone_screen("Head")
-			zzz.position = h + Vector2(40, -140)
-			create_tween().tween_property(overlay, "color:a", 0.62, 1.2)
+		"food":
+			_open_kitchen("breakfast")
+		"drink":
+			_open_kitchen("fruit")
+		"sleep", "clean", "toilet":
+			_play_scene({"sleep": "sleep", "clean": "bath", "toilet": "toilet"}[k])
+		"wardrobe":
+			_open_wardrobe("shirts")
+
+
+func _add_coins(n: int) -> void:
+	save["coins"] = maxi(0, int(save.get("coins", 50)) + n)
 	_save()
 	_refresh_ui()
+	if n > 0:
+		var f := _lbl("+%d" % n, 40, Color(1, 0.9, 0.3))
+		f.position = Vector2(330, 290); f.size = Vector2(100, 50)
+		ui.add_child(f)
+		var tw := f.create_tween()
+		tw.tween_property(f, "position:y", 220.0, 0.9)
+		tw.parallel().tween_property(f, "modulate:a", 0.0, 0.9)
+		tw.tween_callback(f.queue_free)
+
+
+func _set_main_ui(on: bool) -> void:
+	left_col.visible = on
+	right_col.visible = on
+	extra_btns.visible = on
+
+
+# ---------------------------------------------------------------- videos
+func _play_scene(kind: String) -> void:
+	var path := "res://video/%s_%s.ogv" % [pet_id, kind]
+	if not ResourceLoader.exists(path):
+		return
+	mode = "video"
+	state = "busy"
+	video.stream = load(path)
+	video.visible = true
+	video.play()
+	var skip := _icon_btn("", "Skip", Color(0.6, 0.6, 0.8), func(): video.stop(); _scene_done(kind))
+	skip.custom_minimum_size = Vector2(120, 64); skip.size = Vector2(120, 64)
+	skip.position = Vector2(720 - 140, 40)
+	skip.name = "SkipBtn"
+	video_layer.add_child(skip)
+	if not video.finished.is_connected(_on_video_finished):
+		video.finished.connect(_on_video_finished)
+	video.set_meta("kind", kind)
+
+
+func _on_video_finished() -> void:
+	_scene_done(video.get_meta("kind", ""))
+
+
+func _scene_done(kind: String) -> void:
+	if mode != "video":
+		return
+	video.visible = false
+	for c in video_layer.get_children():
+		if c.name == "SkipBtn":
+			c.queue_free()
+	mode = "front"; state = "listen"; idle_front_t = 0.0
+	var d := _pd()
+	match kind:
+		"bath": d["clean"] = 100.0
+		"sleep": d["sleep"] = 100.0
+	_play("happy", 0.2)
+	_add_coins(10)
+	_refresh_ui()
 	_check_rating()
+	ads.maybe_interstitial()
+
+
+# ---------------------------------------------------------------- kitchen
+var kitchen_tab := "breakfast"
+
+func _open_kitchen(tab: String) -> void:
+	mode = "kitchen"
+	kitchen_tab = tab
+	room_bg.texture = load("res://ui/kitchen.jpg")
+	table_fg.visible = true
+	pet.position = KITCHEN_POS
+	pet.rotation.y = 0.0
+	pet.scale *= 1.25
+	shadow.visible = false
+	_play("idle")
+	_set_main_ui(false)
+	_build_food_panel()
+
+
+func _close_kitchen() -> void:
+	for c in panel_layer.get_children():
+		c.queue_free()
+	panel_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	food_sprite.visible = false
+	room_bg.texture = load("res://ui/room.jpg")
+	table_fg.visible = false
+	pet.scale /= 1.25
+	shadow.visible = true
+	_set_main_ui(true)
+	mode = "front"; state = "listen"; idle_front_t = 0.0
+	_go_front_instant()
+
+
+func _shelf_panel(h: float) -> PanelContainer:
+	for c in panel_layer.get_children():
+		c.queue_free()
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new(); sb.bg_color = Color(0.13, 0.09, 0.24, 0.93)
+	sb.set_corner_radius_all(30); sb.border_color = Color(0.45, 0.85, 1.0); sb.set_border_width_all(4)
+	sb.shadow_color = Color(0.75, 0.35, 1.0, 0.7); sb.shadow_size = 16
+	sb.content_margin_left = 16; sb.content_margin_right = 16
+	sb.content_margin_top = 12; sb.content_margin_bottom = 12
+	p.add_theme_stylebox_override("panel", sb)
+	p.position = Vector2(14, 1280 - h - 14)
+	p.custom_minimum_size = Vector2(692, h); p.size = Vector2(692, h)
+	panel_layer.add_child(p)
+	return p
+
+
+func _tab_row(tabs: Array, current: String, cb: Callable, close_cb: Callable) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	for t in tabs:
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(96, 70)
+		b.icon = load(t[1]); b.expand_icon = true
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		var col := Color(1, 0.8, 0.3) if t[0] == current else Color(0.45, 0.85, 1.0)
+		for st in ["normal", "hover", "focus", "pressed"]:
+			var sb := _neon_box(col, t[0] == current)
+			sb.shadow_size = 6; sb.set_border_width_all(3); sb.set_corner_radius_all(18)
+			b.add_theme_stylebox_override(st, sb)
+		b.pressed.connect(func(): cb.call(t[0]))
+		row.add_child(b)
+	var sp := Control.new(); sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(sp)
+	var x := _icon_btn("", "X", Color(1, 0.4, 0.4), close_cb)
+	x.custom_minimum_size = Vector2(70, 70)
+	row.add_child(x)
+	return row
+
+
+func _item_cell(icon: Texture2D, badge: String, owned: bool, cb: Callable) -> Control:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 2)
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(150, 120)
+	b.icon = icon; b.expand_icon = true
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	for st in ["normal", "hover", "focus"]:
+		var sb := StyleBoxFlat.new(); sb.bg_color = Color(1, 1, 1, 0.12); sb.set_corner_radius_all(18)
+		sb.border_color = Color(1, 0.85, 0.4) if owned else Color(1, 1, 1, 0.25); sb.set_border_width_all(2)
+		b.add_theme_stylebox_override(st, sb)
+	b.pressed.connect(cb)
+	v.add_child(b)
+	var l := Label.new()
+	l.text = badge
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", 24)
+	l.add_theme_color_override("font_color", Color(0.5, 1, 0.5) if badge == "AD" else Color(1, 0.9, 0.35))
+	v.add_child(l)
+	return v
+
+
+func _build_food_panel() -> void:
+	panel_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var p := _shelf_panel(300)
+	var vb := VBoxContainer.new(); vb.add_theme_constant_override("separation", 8)
+	p.add_child(vb)
+	var tabs := [["breakfast", "res://ui/food/pancakes.png"], ["sweets", "res://ui/food/cake.png"],
+		["fastfood", "res://ui/food/burger.png"], ["fruit", "res://ui/food/apple.png"]]
+	vb.add_child(_tab_row(tabs, kitchen_tab, func(t): kitchen_tab = t; _build_food_panel(), _close_kitchen))
+	var fsc := ScrollContainer.new()
+	fsc.custom_minimum_size = Vector2(0, 175)
+	fsc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(fsc)
+	var grid := HBoxContainer.new()
+	grid.add_theme_constant_override("separation", 10)
+	fsc.add_child(grid)
+	var items: Array = FOOD[kitchen_tab]
+	for i in items.size():
+		var it: String = items[i]
+		var price: int = FOOD_PRICE[i]
+		var badge := "AD" if price == 0 else "%d" % price
+		grid.add_child(_item_cell(load("res://ui/food/%s.png" % it), badge, false, func(): _buy_food(it, price)))
+
+
+func _buy_food(item: String, price: int) -> void:
+	if food_sprite.visible:
+		return
+	if price == 0:
+		ads.show_rewarded(func(ok): if ok: _serve_food(item, true))
+		return
+	if int(save.get("coins", 50)) < price:
+		_toast("Not enough coins!")
+		return
+	_add_coins(-price)
+	_serve_food(item, false)
+
+
+func _serve_food(item: String, special: bool) -> void:
+	food_sprite.texture = load("res://ui/food/%s.png" % item)
+	food_sprite.visible = true
+	food_sprite.scale = Vector2.ONE
+	food_sprite.position = Vector2(360 - 85, 1280 * 0.62 - 150)
+	food_sprite.modulate.a = 0.0
+	var tw := create_tween()
+	tw.tween_property(food_sprite, "modulate:a", 1.0, 0.25)
+	for bite in 3:
+		tw.tween_callback(func(): chew_t = 0.9; _play("happy", 0.15))
+		tw.tween_interval(0.9)
+		tw.tween_property(food_sprite, "scale", Vector2.ONE * (1.0 - 0.3 * (bite + 1)), 0.15)
+	tw.tween_property(food_sprite, "modulate:a", 0.0, 0.2)
+	tw.tween_callback(func():
+		food_sprite.visible = false
+		var d := _pd()
+		var key := "drink" if item in DRINKS else "food"
+		d[key] = minf(100.0, float(d[key]) + (45.0 if special else 30.0))
+		_save(); _refresh_ui(); _check_rating()
+		_add_coins(2)
+		ads.maybe_interstitial())
+
+
+func _toast(t: String) -> void:
+	var l := _lbl(t, 32, Color(1, 0.8, 0.8))
+	l.position = Vector2(60, 600); l.size = Vector2(600, 60)
+	ui.add_child(l)
+	var tw := l.create_tween()
+	tw.tween_interval(1.2)
+	tw.tween_property(l, "modulate:a", 0.0, 0.5)
+	tw.tween_callback(l.queue_free)
+
+
+# ---------------------------------------------------------------- wardrobe
+var ward_tab := "shirts"
+
+func _open_wardrobe(tab: String) -> void:
+	mode = "wardrobe"
+	ward_tab = tab
+	_set_main_ui(false)
+	pet.position = Vector3(0, 0.62, -3.0)
+	pet.rotation.y = 0.0
+	shadow.visible = false
+	_play("idle")
+	_build_wardrobe_panel()
+
+
+func _close_wardrobe() -> void:
+	for c in panel_layer.get_children():
+		c.queue_free()
+	_set_main_ui(true)
+	shadow.visible = true
+	mode = "front"; state = "listen"; idle_front_t = 0.0
+	_go_front_instant()
+
+
+func _owned(id: String) -> bool:
+	return id in save.get("owned", [])
+
+
+func _build_wardrobe_panel() -> void:
+	var p := _shelf_panel(380)
+	var vb := VBoxContainer.new(); vb.add_theme_constant_override("separation", 8)
+	p.add_child(vb)
+	var tabs := [["shirts", "res://ui/shirts/hibiscus.jpg"], ["hats", "res://ui/acc_crown.png"], ["glasses", "res://ui/acc_heart_glasses.png"]]
+	vb.add_child(_tab_row(tabs, ward_tab, func(t): ward_tab = t; _build_wardrobe_panel(), _close_wardrobe))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, 260)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(sc)
+	var grid := GridContainer.new(); grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 10); grid.add_theme_constant_override("v_separation", 4)
+	sc.add_child(grid)
+	var outfit: Dictionary = _pd().get("outfit", {})
+	match ward_tab:
+		"shirts":
+			grid.add_child(_item_cell(null, "None", outfit.get("shirt", "") == "", func(): _wear("shirt", "", 0)))
+			var ci := 0
+			for c in SHIRT_COLORS:
+				var img := Image.create(64, 64, false, Image.FORMAT_RGBA8); img.fill(SHIRT_COLORS[c])
+				var id: String = "color_" + str(c)
+				grid.add_child(_item_cell(ImageTexture.create_from_image(img), "OK" if _owned(id) else "10", outfit.get("shirt", "") == id, func(): _wear("shirt", id, 10)))
+				ci += 1
+			for i in SHIRT_PATTERNS.size():
+				var pat: String = SHIRT_PATTERNS[i]
+				var id := "pattern_" + pat
+				var price := 0 if i >= 4 else 20
+				var badge := "OK" if _owned(id) else ("AD" if price == 0 else "20")
+				grid.add_child(_item_cell(load("res://ui/shirts/%s.jpg" % pat), badge, outfit.get("shirt", "") == id, func(): _wear("shirt", id, price)))
+		"hats", "glasses":
+			var slot := "hat" if ward_tab == "hats" else "glasses"
+			var list: Array = HATS if slot == "hat" else GLASSES
+			grid.add_child(_item_cell(null, "None", outfit.get(slot, "") == "", func(): _wear(slot, "", 0)))
+			for i in list.size():
+				var id: String = list[i]
+				var price := 0 if i == 0 else 30
+				var badge := "OK" if _owned(id) else ("AD" if price == 0 else "30")
+				if not ResourceLoader.exists("res://models/acc/%s.glb" % id):
+					badge = "soon"
+				grid.add_child(_item_cell(load("res://ui/acc_%s.png" % id), badge, outfit.get(slot, "") == id, func(): _wear(slot, id, price)))
+
+
+func _wear(slot: String, id: String, price: int) -> void:
+	if id != "" and slot != "shirt" and not ResourceLoader.exists("res://models/acc/%s.glb" % id):
+		_toast("Coming soon!")
+		return
+	if id != "" and not _owned(id):
+		if price == 0:
+			ads.show_rewarded(func(ok): if ok: _unlock_and_wear(slot, id))
+			return
+		if int(save.get("coins", 50)) < price:
+			_toast("Not enough coins!")
+			return
+		_add_coins(-price)
+	_unlock_and_wear(slot, id)
+
+
+func _unlock_and_wear(slot: String, id: String) -> void:
+	if id != "" and not _owned(id):
+		var o: Array = save.get("owned", [])
+		o.append(id); save["owned"] = o
+	var d := _pd()
+	var outfit: Dictionary = d.get("outfit", {})
+	outfit[slot] = id
+	d["outfit"] = outfit
+	_save()
+	_apply_outfit()
+	_play("happy", 0.15)
+	_build_wardrobe_panel()
+
+
+func _apply_outfit() -> void:
+	if ward == null:
+		return
+	var outfit: Dictionary = _pd().get("outfit", {})
+	var sh: String = outfit.get("shirt", "")
+	if sh.begins_with("color_"):
+		ward.set_shirt("color", SHIRT_COLORS.get(sh.substr(6), Color.WHITE))
+	elif sh.begins_with("pattern_"):
+		ward.set_shirt("pattern", load("res://ui/shirts/%s.jpg" % sh.substr(8)))
+	else:
+		ward.set_shirt("", null)
+	for slot in ["hat", "glasses"]:
+		var id: String = outfit.get(slot, "")
+		var path := "res://models/acc/%s.glb" % id
+		ward.set_accessory(slot, load(path) if id != "" and ResourceLoader.exists(path) else null)
 
 
 func _wake() -> void:
@@ -809,7 +1222,7 @@ func _process(delta: float) -> void:
 			if anim.current_animation in [A.get("dance"), A.get("sing"), A.get("eat")]:
 				_play("idle")
 	# front pet wanders off if nobody plays with it for a while
-	if mode == "front" and state == "listen" and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP:
+	if mode == "front" and state == "listen" and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP and panel_layer.get_child_count() == 0:
 		idle_front_t += delta
 		if idle_front_t > 25.0:
 			_start_roam()
@@ -818,6 +1231,9 @@ func _process(delta: float) -> void:
 		"roam": status_lbl.text = "Call \"%s\"!" % nm
 		"going_front": status_lbl.text = ""
 		"sleep": status_lbl.text = "Shh... sleeping (tap to wake)"
+		"kitchen": status_lbl.text = "Pick something yummy!"
+		"wardrobe": status_lbl.text = "Dress me up!"
+		"video": status_lbl.text = ""
 		"naming": status_lbl.text = ""
 		_:
 			match state:
@@ -894,7 +1310,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		pos = event.position
 	else:
 		return
-	if not pet or mode == "naming":
+	if not pet or mode in ["naming", "kitchen", "wardrobe", "video"]:
 		return
 	if mode == "sleep":
 		_wake(); return
@@ -955,7 +1371,7 @@ func _start_audio() -> void:
 func _listening() -> bool:
 	if mode == "naming":
 		return naming_lbl != null and is_instance_valid(naming_lbl)
-	return mode in ["front", "roam"] and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP
+	return mode in ["front", "roam", "kitchen", "wardrobe"] and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP
 
 
 func _update_audio(delta: float) -> void:
@@ -1010,6 +1426,8 @@ func _on_utterance() -> void:
 	if mode == "roam":
 		if heard_name:
 			_call_pet()
+		return
+	if mode == "video":
 		return
 	if heard_name:
 		idle_front_t = 0.0
