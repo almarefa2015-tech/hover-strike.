@@ -22,7 +22,7 @@ const SHIRT_PATTERNS := ["hibiscus", "palms", "waves", "pineapple", "flamingo", 
 const HATS := ["crown", "straw_hat"]
 # whole-body outfit models (the pet re-made in Hyper3D wearing it): id -> wardrobe tab
 const COSTUMES := {"cap": "hats", "keffiyeh": "hats", "tshirt": "shirts", "glasses": "glasses"}
-const GLASSES := ["heart_glasses", "star_glasses", "round_glasses"]
+const GLASSES := ["heart_glasses", "star_glasses"]
 const KITCHEN_POS := Vector3(0, 0.32, -3.3)
 const SAVE_PATH := "user://save.json"
 const PLAY_URL := "https://play.google.com/store/apps/details?id=com.khaled.talkingpets"
