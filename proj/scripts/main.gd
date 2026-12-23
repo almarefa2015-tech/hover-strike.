@@ -292,6 +292,8 @@ func _switch_pet(id: String) -> void:
 	_play("idle")
 	ward = WARDROBE.new()
 	ward.setup(pet, skel)
+	if id == "panda":
+		ward.hat_zf = -0.1; ward.hat_yf = 0.35
 	_apply_outfit()
 	_load_voice_name()
 	_refresh_ui()
@@ -1155,7 +1157,7 @@ func _apply_outfit() -> void:
 	for slot in ["hat", "glasses"]:
 		var id: String = outfit.get(slot, "")
 		var path := "res://models/acc/%s.glb" % id
-		ward.set_accessory(slot, load(path) if id != "" and ResourceLoader.exists(path) else null)
+		ward.set_accessory(slot, load(path) if id != "" and ResourceLoader.exists(path) else null, id)
 
 
 func _wake() -> void:

@@ -29,6 +29,8 @@ void fragment() {
 var skel: Skeleton3D
 var mats: Array = []
 var head_bone := -1
+var hat_zf := 0.3
+var hat_yf := 0.0
 var head_box := AABB()     # head size in model rest space
 var acc_node: Node3D
 
@@ -60,7 +62,7 @@ func setup(pet_root: Node3D, skeleton: Skeleton3D) -> void:
 			var nm := skel.get_bone_name(bind_bone[i]) if bind_bone[i] >= 0 else ""
 			if nm in TORSO:
 				torso_ids[i] = 1.0 if not nm.ends_with("Arm") else 0.8
-			if nm in HEAD:
+			if nm in HEAD or _under_head(bind_bone[i]):
 				head_ids[i] = true
 			if nm == "Hips":
 				hips_ids[i] = true
@@ -91,7 +93,7 @@ func setup(pet_root: Node3D, skeleton: Skeleton3D) -> void:
 				cols[v] = Color(clampf(t, 0.0, 1.0), 0, 0, 1)
 				var p := verts[v]
 				uv2[v] = Vector2((p.x - aabb.position.x) / height, 1.0 - (p.y - aabb.position.y) / height)
-				if h > 0.7:
+				if h > 0.6:
 					if first_head:
 						head_box = AABB(p, Vector3.ZERO); first_head = false
 					else:
@@ -117,6 +119,17 @@ func setup(pet_root: Node3D, skeleton: Skeleton3D) -> void:
 	head_box = to_skel * head_box
 
 
+func _under_head(b: int) -> bool:
+	# true for the head bone and every bone below it (ears, eyes, jaw...)
+	var guard := 0
+	while b >= 0 and guard < 64:
+		if skel.get_bone_name(b) == "Head":
+			return true
+		b = skel.get_bone_parent(b)
+		guard += 1
+	return false
+
+
 func set_shirt(kind: String, value) -> void:
 	for m: ShaderMaterial in mats:
 		m.set_shader_parameter("shirt_on", 0.0 if kind == "" else 1.0)
@@ -130,7 +143,7 @@ func set_shirt(kind: String, value) -> void:
 
 ## kind: "hat" or "glasses"; scene: PackedScene of the accessory (or null to remove)
 var attached := {}
-func set_accessory(kind: String, scene: PackedScene) -> void:
+func set_accessory(kind: String, scene: PackedScene, id: String = "") -> void:
 	if attached.has(kind) and is_instance_valid(attached[kind]):
 		attached[kind].queue_free()
 	attached.erase(kind)
@@ -153,12 +166,17 @@ func set_accessory(kind: String, scene: PackedScene) -> void:
 	var hw := maxf(0.01, head_box.size.x)
 	var target := Transform3D.IDENTITY
 	if kind == "hat":
-		var s := hw * 1.12 / maxf(0.01, maxf(ab.size.x, ab.size.z))
-		var top := Vector3(head_box.get_center().x, head_box.end.y - head_box.size.y * 0.12, head_box.get_center().z)
-		target = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), top - Vector3(ab.get_center().x, ab.position.y, ab.get_center().z) * s)
+		var is_cap := id == "cap"
+		# a cap's brim sticks out in front: size and centre it on the dome
+		var s := hw * (0.78 if is_cap else 1.12) / maxf(0.01, ab.size.x if is_cap else maxf(ab.size.x, ab.size.z))
+		var cz := ab.get_center().z - (ab.size.z * 0.13 if is_cap else 0.0)
+		# the weighted head box can lean to the face; keep hats centred over the skull (head bone)
+		var hz := lerpf(skel.get_bone_global_rest(head_bone).origin.z, head_box.get_center().z, hat_zf)
+		var top := Vector3(head_box.get_center().x, head_box.end.y - head_box.size.y * ((0.1 if is_cap else 0.12) - hat_yf), hz)
+		target = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), top - Vector3(ab.get_center().x, ab.position.y, cz) * s)
 	else:
 		var s := hw * 0.92 / maxf(0.01, ab.size.x)
-		var eyes := Vector3(head_box.get_center().x, head_box.position.y + head_box.size.y * 0.5, head_box.end.z - head_box.size.z * 0.08)
+		var eyes := Vector3(head_box.get_center().x, head_box.end.y - head_box.size.y * 0.40, head_box.end.z - head_box.size.z * 0.08)
 		target = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), eyes - Vector3(ab.get_center().x, ab.get_center().y, ab.end.z) * s)
 	# holder sits on the head bone (rest pose); express target in that bone's space
 	var bone_rest := skel.get_bone_global_rest(head_bone)
