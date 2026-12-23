@@ -128,6 +128,11 @@ var video: VideoStreamPlayer
 var ads: Node
 var ward: RefCounted
 var food_sprite: TextureRect
+var deaf_t := 0.0            # ignore the mic while our own sounds play
+var sfx_cache := {}
+var sfx_players: Array = []
+var music: AudioStreamPlayer
+var game_layer: CanvasLayer
 
 
 func _ready() -> void:
@@ -150,7 +155,70 @@ func _ready() -> void:
 		if save.get("current", "") == "":
 			_show_pet_picker()
 		else:
-			_switch_pet(save["current"]))
+			_switch_pet(save["current"])
+			get_tree().create_timer(1.2).timeout.connect(_daily_gift))
+
+
+# ================================================================= sounds
+func _setting(k: String, def = true):
+	return save.get("settings", {}).get(k, def)
+
+
+func _set_setting(k: String, v) -> void:
+	var st: Dictionary = save.get("settings", {})
+	st[k] = v
+	save["settings"] = st
+	_save()
+
+
+func _sfx(name: String, vol_db := 0.0) -> void:
+	if not _setting("sound"):
+		return
+	if not sfx_cache.has(name):
+		var st: AudioStream = null
+		for ext in ["ogg", "wav", "mp3"]:
+			var path := "res://sfx/%s.%s" % [name, ext]
+			if ResourceLoader.exists(path):
+				st = load(path)
+				break
+		sfx_cache[name] = st
+	var stream: AudioStream = sfx_cache[name]
+	if stream == null:
+		return
+	var pl: AudioStreamPlayer = null
+	for q in sfx_players:
+		if not q.playing:
+			pl = q
+			break
+	if pl == null:
+		if sfx_players.size() >= 6:
+			pl = sfx_players[0]
+		else:
+			pl = AudioStreamPlayer.new()
+			add_child(pl)
+			sfx_players.append(pl)
+	pl.stream = stream
+	pl.volume_db = vol_db
+	pl.play()
+	deaf_t = maxf(deaf_t, stream.get_length() + 0.35)
+
+
+func _music(on: bool) -> void:
+	if music == null:
+		music = AudioStreamPlayer.new()
+		music.volume_db = -10.0
+		add_child(music)
+		for ext in ["ogg", "mp3", "wav"]:
+			if ResourceLoader.exists("res://sfx/music." + ext):
+				music.stream = load("res://sfx/music." + ext)
+				break
+	if music.stream == null:
+		return
+	if on and _setting("music"):
+		if not music.playing:
+			music.play()
+	else:
+		music.stop()
 
 
 # ================================================================= save
@@ -320,7 +388,7 @@ func _switch_pet(id: String) -> void:
 	jaw_deg = Vector2(-45.0, 2.0)
 	if jaw < 0:
 		jaw = skel.find_bone("JawX")   # added by our script: rest pose is the closed mouth
-		jaw_deg = Vector2(0.0, 14.0)
+		jaw_deg = Vector2(0.0, 20.0)
 	if jaw >= 0:
 		jaw_rest = skel.get_bone_rest(jaw)
 		jaw_axis = (skel.get_bone_global_rest(jaw).basis.inverse() * Vector3.RIGHT).normalized()
@@ -331,6 +399,8 @@ func _switch_pet(id: String) -> void:
 	_play("idle")
 	ward = WARDROBE.new()
 	ward.setup(pet, skel)
+	if id == "fox" and costume == "":
+		ward.hat_mul = 0.82
 	if id == "panda" and costume == "":
 		ward.hat_zf = -0.1; ward.hat_yf = 0.35
 	_apply_outfit()
@@ -401,6 +471,7 @@ func _icon_btn(icon: String, label: String, col: Color, cb: Callable) -> Button:
 	b.add_theme_color_override("font_color", Color.WHITE)
 	b.add_theme_color_override("font_outline_color", Color(0.1, 0.0, 0.2))
 	b.add_theme_constant_override("outline_size", 6)
+	b.pressed.connect(func(): _sfx("tap"))
 	b.pressed.connect(cb)
 	# soft breathing glow so the buttons look lit
 	var tw := b.create_tween().set_loops()
@@ -418,6 +489,7 @@ func _img_btn(path: String, cb: Callable) -> TextureButton:
 	b.pivot_offset = Vector2(68, 68)
 	b.button_down.connect(func(): b.scale = Vector2(0.9, 0.9))
 	b.button_up.connect(func(): b.scale = Vector2.ONE)
+	b.pressed.connect(func(): _sfx("tap"))
 	b.pressed.connect(cb)
 	var tw := b.create_tween().set_loops()
 	tw.tween_property(b, "self_modulate", Color(1.3, 1.3, 1.3), 1.0).set_trans(Tween.TRANS_SINE)
@@ -485,7 +557,7 @@ func _build_ui(theme: Theme) -> void:
 	sw.custom_minimum_size = Vector2(110, 58); sw.size = Vector2(110, 58)
 	sw.position = Vector2(18, 232)
 	ui.add_child(sw)
-	var hb := _icon_btn("", "Help", Color(0.4, 0.85, 1.0), _show_help)
+	var hb := _icon_btn("", "Menu", Color(0.4, 0.85, 1.0), _show_help)
 	hb.add_theme_font_size_override("font_size", 24)
 	hb.custom_minimum_size = Vector2(110, 58); hb.size = Vector2(110, 58)
 	hb.position = Vector2(720 - 128, 232)
@@ -523,7 +595,9 @@ func _build_ui(theme: Theme) -> void:
 	extra_btns.alignment = BoxContainer.ALIGNMENT_CENTER
 	extra_btns.add_theme_constant_override("separation", 90)
 	ui.add_child(extra_btns)
-	for spec in [["toilet", "Toilet", Color(1, 0.85, 0.2)], ["wardrobe", "Clothes", Color(0.7, 0.4, 1)]]:
+	extra_btns.position = Vector2(110, 1150); extra_btns.size = Vector2(500, 110)
+	extra_btns.add_theme_constant_override("separation", 50)
+	for spec in [["toilet", "Toilet", Color(1, 0.85, 0.2)], ["game", "Game", Color(0.3, 1, 0.6)], ["wardrobe", "Clothes", Color(0.7, 0.4, 1)]]:
 		var cb := func(): _care(spec[0])
 		var b: Control
 		if ResourceLoader.exists("res://ui/b_%s.png" % spec[0]):
@@ -670,13 +744,66 @@ func _show_pet_picker() -> void:
 		row.add_child(b)
 
 
+func _show_privacy() -> void:
+	var p := _panel(860)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 14)
+	p.add_child(v)
+	v.add_child(_lbl("Privacy", 40, Color(1, 0.95, 0.6)))
+	var t := _lbl("Talking Pets is made for children by Nile Safe Studio.\n\n"
+		+ "• The microphone is used only so your pet can repeat what it hears. Sound is processed on the phone and is never recorded, saved or sent anywhere.\n"
+		+ "• We do not ask for names, emails, photos or location. Your pet's name stays on this phone.\n"
+		+ "• Ads are child-safe (no dating or adult ads) and shown by Google AdMob under its Families rules.\n"
+		+ "• Questions: " + SUPPORT_EMAIL, 24)
+	t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	t.custom_minimum_size = Vector2(560, 0)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	v.add_child(t)
+	var ok := _icon_btn("", "OK", Color(0.4, 0.85, 1), _close_popup)
+	ok.custom_minimum_size = Vector2(0, 80)
+	v.add_child(ok)
+
+
 func _show_help() -> void:
-	var p := _panel(640)
+	var p := _panel(900)
 	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 16)
 	p.add_child(v)
 	v.add_child(_lbl("How to play", 40, Color(1, 0.95, 0.6)))
 	v.add_child(_lbl("Talk and your pet repeats it in a funny voice.\nCall its name and it comes running!\nTap its head or tummy.\nKeep it fed, happy, rested and clean.", 26))
-	v.add_child(_lbl("Support: " + SUPPORT_EMAIL, 22, Color(0.7, 0.9, 1)))
+	var row := HBoxContainer.new(); row.add_theme_constant_override("separation", 14)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(row)
+	var snd := _icon_btn("", "Sound: " + ("On" if _setting("sound") else "Off"), Color(1, 0.8, 0.3), func(): pass)
+	snd.custom_minimum_size = Vector2(270, 76)
+	snd.add_theme_font_size_override("font_size", 26)
+	snd.pressed.connect(func():
+		_set_setting("sound", not _setting("sound"))
+		snd.text = "Sound: " + ("On" if _setting("sound") else "Off"))
+	row.add_child(snd)
+	var mus := _icon_btn("", "Music: " + ("On" if _setting("music") else "Off"), Color(1, 0.5, 0.8), func(): pass)
+	mus.custom_minimum_size = Vector2(270, 76)
+	mus.add_theme_font_size_override("font_size", 26)
+	mus.pressed.connect(func():
+		_set_setting("music", not _setting("music"))
+		mus.text = "Music: " + ("On" if _setting("music") else "Off"))
+	row.add_child(mus)
+	var row2 := HBoxContainer.new(); row2.add_theme_constant_override("separation", 14)
+	row2.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(row2)
+	var rate := _icon_btn("", "Rate us", Color(1, 0.9, 0.3), func(): OS.shell_open(PLAY_URL))
+	rate.custom_minimum_size = Vector2(270, 76)
+	rate.add_theme_font_size_override("font_size", 26)
+	row2.add_child(rate)
+	var mail := _icon_btn("", "Contact us", Color(0.5, 0.9, 1), func(): OS.shell_open("mailto:" + SUPPORT_EMAIL + "?subject=Talking%20Pets"))
+	mail.custom_minimum_size = Vector2(270, 76)
+	mail.add_theme_font_size_override("font_size", 26)
+	row2.add_child(mail)
+	var priv := _icon_btn("", "Privacy", Color(0.75, 0.6, 1), func():
+		_close_popup()
+		_show_privacy())
+	priv.custom_minimum_size = Vector2(0, 70)
+	priv.add_theme_font_size_override("font_size", 24)
+	v.add_child(priv)
+	v.add_child(_lbl("Support: " + SUPPORT_EMAIL, 20, Color(0.7, 0.9, 1)))
 	var retrain := _icon_btn("", "Teach my name again", Color(0.55, 1, 0.3), func():
 		_close_popup()
 		_show_naming(true))
@@ -802,6 +929,8 @@ func _action(key: String, dur: float) -> void:
 		return
 	idle_front_t = 0.0
 	_play(key, 0.15)
+	if key == "jump":
+		_sfx("boing")
 	if dur > 0.0:
 		state = "busy"; busy_t = dur
 
@@ -835,6 +964,75 @@ func _pick_roam_target() -> void:
 	_play("walk", 0.3)
 
 
+func _open_game() -> void:
+	if mode != "front" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
+		return
+	mode = "game"
+	game_layer = CanvasLayer.new(); game_layer.layer = 35
+	add_child(game_layer)
+	var g = load("res://scripts/catch_game.gd").new()
+	g.main = self
+	g.portrait = load(PETS[pet_id]["portrait"])
+	game_layer.add_child(g)
+	_music(true)
+	g.finished.connect(func(score: int):
+		_music(false)
+		game_layer.queue_free(); game_layer = null
+		mode = "front"; state = "listen"; idle_front_t = 0.0
+		if score < 0:
+			return
+		var coins := score
+		var p := _panel(520)
+		var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 18)
+		p.add_child(v)
+		v.add_child(_lbl("Great job!" if score >= 15 else "Nice try!", 46, Color(1, 0.95, 0.6)))
+		v.add_child(_lbl("You caught %d foods" % score, 32))
+		v.add_child(_lbl("+%d coins" % coins, 40, Color(1, 0.85, 0.3)))
+		var ok := _icon_btn("", "Collect", Color(0.4, 1, 0.5), func():
+			_close_popup()
+			_add_coins(coins)
+			_play("happy", 0.2)
+			ads.maybe_interstitial()
+			if score >= 15 and not save.get("rated_prompt", false):
+				save["rated_prompt"] = true
+				_save()
+				get_tree().create_timer(1.5).timeout.connect(_show_rating))
+		ok.custom_minimum_size = Vector2(0, 86)
+		v.add_child(ok)
+		if score >= 15:
+			_sfx("win"))
+
+
+func _daily_gift() -> void:
+	var today := Time.get_date_string_from_system()
+	if save.get("gift_day", "") == today or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP or mode == "naming":
+		return
+	var yesterday := Time.get_date_string_from_unix_time(int(Time.get_unix_time_from_system()) - 86400)
+	var streak: int = int(save.get("gift_streak", 0)) + 1 if save.get("gift_day", "") == yesterday else 1
+	var amount := mini(20 + (streak - 1) * 5, 50)
+	var p := _panel(560)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 16)
+	p.add_child(v)
+	v.add_child(_lbl("Daily gift!", 46, Color(1, 0.95, 0.6)))
+	var c := TextureRect.new(); c.texture = load("res://ui/coin.png")
+	c.custom_minimum_size = Vector2(0, 150)
+	c.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	c.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	v.add_child(c)
+	v.add_child(_lbl("Day %d  •  +%d coins" % [streak, amount], 32, Color(1, 0.85, 0.3)))
+	var ok := _icon_btn("", "Collect", Color(0.4, 1, 0.5), func():
+		save["gift_day"] = today
+		save["gift_streak"] = streak
+		_close_popup()
+		_add_coins(amount)
+		_play("happy", 0.2))
+	ok.custom_minimum_size = Vector2(0, 86)
+	v.add_child(ok)
+	var tw := c.create_tween().set_loops()
+	tw.tween_property(c, "scale", Vector2(1.08, 1.08), 0.5)
+	tw.tween_property(c, "scale", Vector2.ONE, 0.5)
+
+
 func _care(k: String) -> void:
 	if mode == "naming" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
 		return
@@ -854,6 +1052,8 @@ func _care(k: String) -> void:
 			_open_kitchen("breakfast")
 		"drink":
 			_open_kitchen("fruit")
+		"game":
+			_open_game()
 		"sleep", "clean", "toilet":
 			_play_scene({"sleep": "sleep", "clean": "bath", "toilet": "toilet"}[k])
 		"wardrobe":
@@ -865,6 +1065,7 @@ func _add_coins(n: int) -> void:
 	_save()
 	_refresh_ui()
 	if n > 0:
+		_sfx("coin")
 		var f := _lbl("+%d" % n, 40, Color(1, 0.9, 0.3))
 		f.position = Vector2(330, 290); f.size = Vector2(100, 50)
 		ui.add_child(f)
@@ -929,6 +1130,7 @@ var kitchen_tab := "breakfast"
 func _open_kitchen(tab: String) -> void:
 	mode = "kitchen"
 	kitchen_tab = tab
+	_sfx("whoosh")
 	room_bg.texture = load("res://ui/kitchen.jpg")
 	_sync_bg()
 	table_fg.visible = true
@@ -1062,7 +1264,7 @@ func _serve_food(item: String, special: bool) -> void:
 	var tw := create_tween()
 	tw.tween_property(food_sprite, "modulate:a", 1.0, 0.25)
 	for bite in 3:
-		tw.tween_callback(func(): chew_t = 0.9; _play("happy", 0.15))
+		tw.tween_callback(func(): chew_t = 0.9; _play("happy", 0.15); _sfx("drink" if item in DRINKS else "eat"))
 		tw.tween_interval(0.9)
 		tw.tween_property(food_sprite, "scale", Vector2.ONE * (1.0 - 0.3 * (bite + 1)), 0.15)
 	tw.tween_property(food_sprite, "modulate:a", 0.0, 0.2)
@@ -1090,6 +1292,8 @@ func _toast(t: String) -> void:
 var ward_tab := "shirts"
 
 func _open_wardrobe(tab: String) -> void:
+	if mode != "wardrobe":
+		_sfx("whoosh")
 	mode = "wardrobe"
 	ward_tab = tab
 	_set_main_ui(false)
@@ -1411,8 +1615,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	idle_front_t = 0.0
 	if pos.distance_to(head) < scale_px * 0.3:
 		_play("head", 0.1); state = "busy"; busy_t = 2.0
+		_sfx("oops")
 	elif pos.distance_to(belly) < scale_px * 0.28:
 		_play("belly", 0.1); state = "busy"; busy_t = 2.0
+		_sfx("giggle")
 	elif pos.distance_to(feet) < scale_px * 0.2:
 		_play("sad", 0.2); state = "busy"; busy_t = 2.5
 
@@ -1467,6 +1673,9 @@ func _update_audio(delta: float) -> void:
 	if n <= 0:
 		return
 	var buf := cap.get_buffer(n)
+	if deaf_t > 0.0:
+		deaf_t -= delta
+		return
 	if state == "talk" or (state == "busy" and mode != "naming") or not _listening():
 		if state == "record":
 			state = "listen"

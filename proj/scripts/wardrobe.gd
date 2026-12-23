@@ -30,6 +30,7 @@ var skel: Skeleton3D
 var mats: Array = []
 var head_bone := -1
 var hat_zf := 0.3
+var hat_mul := 1.0
 var hat_yf := 0.0
 var head_box := AABB()     # head size in model rest space
 var acc_node: Node3D
@@ -168,7 +169,7 @@ func set_accessory(kind: String, scene: PackedScene, id: String = "") -> void:
 	if kind == "hat":
 		var is_cap := id == "cap"
 		# a cap's brim sticks out in front: size and centre it on the dome
-		var s := hw * (0.78 if is_cap else 1.12) / maxf(0.01, ab.size.x if is_cap else maxf(ab.size.x, ab.size.z))
+		var s := hat_mul * hw * (0.78 if is_cap else 1.12) / maxf(0.01, ab.size.x if is_cap else maxf(ab.size.x, ab.size.z))
 		var cz := ab.get_center().z - (ab.size.z * 0.13 if is_cap else 0.0)
 		# the weighted head box can lean to the face; keep hats centred over the skull (head bone)
 		var hz := lerpf(skel.get_bone_global_rest(head_bone).origin.z, head_box.get_center().z, hat_zf)

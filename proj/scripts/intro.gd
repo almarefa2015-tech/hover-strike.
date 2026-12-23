@@ -16,7 +16,7 @@ func _ready() -> void:
 	var logo := TextureRect.new()
 	logo.texture = load("res://ui/nss_intro.jpg")
 	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	logo.set_anchors_preset(Control.PRESET_FULL_RECT)
 	logo.modulate = Color(0, 0, 0)
 	add_child(logo)
