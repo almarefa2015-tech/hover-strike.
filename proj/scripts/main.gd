@@ -175,14 +175,22 @@ func _sfx(name: String, vol_db := 0.0) -> void:
 	if not _setting("sound"):
 		return
 	if not sfx_cache.has(name):
-		var st: AudioStream = null
+		# a sound can have variants name_1, name_2 ... picked at random each time
+		var list: Array = []
 		for ext in ["ogg", "wav", "mp3"]:
 			var path := "res://sfx/%s.%s" % [name, ext]
 			if ResourceLoader.exists(path):
-				st = load(path)
+				list.append(load(path))
 				break
-		sfx_cache[name] = st
-	var stream: AudioStream = sfx_cache[name]
+		for i in range(1, 10):
+			for ext in ["ogg", "wav", "mp3"]:
+				var vp := "res://sfx/%s_%d.%s" % [name, i, ext]
+				if ResourceLoader.exists(vp):
+					list.append(load(vp))
+					break
+		sfx_cache[name] = list
+	var variants: Array = sfx_cache[name]
+	var stream: AudioStream = variants.pick_random() if variants.size() > 0 else null
 	if stream == null:
 		return
 	var pl: AudioStreamPlayer = null
