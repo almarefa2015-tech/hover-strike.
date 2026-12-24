@@ -392,6 +392,7 @@ func _switch_pet(id: String) -> void:
 	skel = pet.find_children("*", "Skeleton3D", true, false)[0]
 	anim = pet.find_children("*", "AnimationPlayer", true, false)[0]
 	anim.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	_load_extra_anims(costume)
 	for k in ["idle", "happy", "dance", "sing", "sad", "walk", "run", "sleep", "eat"]:
 		if A[k] != "" and anim.has_animation(A[k]):
 			anim.get_animation(A[k]).loop_mode = Animation.LOOP_LINEAR
@@ -441,7 +442,93 @@ func _strip_root_motion(aname: String) -> void:
 			an.track_set_key_value(t, k, Vector3(p0.x, v.y, p0.z))
 
 
+# extra moves retargeted from the Hyper3D library (tools/retarget.gd -> res://anims/bN/<model>.res)
+const EX_LOOP := ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8",
+	"walk2", "tiptoe", "goofy_run", "sit_shake", "sit_floor", "sit_chair"]
+const EX_VARIANTS := {
+	"dance": ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8"],
+	"jump": ["jump_big", "spin_jump", "leap"],
+	"walk": ["walk2", "tiptoe"],
+	"run": ["goofy_run"],
+}
+const FIDGETS := ["stretch", "idle2", "idle3", "look", "point", "salute", "show_off", "spin"]
+var EX := {}            # move name -> "bN/name"
+var cut_t := 0.0        # >0: go back to idle when it runs out
+var next_fidget := 8.0
+var last_idle_t := 0.0
+var tap_n := 0
+var tap_zone := ""
+var tap_last := 0.0
+
+func _load_extra_anims(costume: String) -> void:
+	EX.clear()
+	var base := pet_id if costume == "" else "%s_%s" % [pet_id, costume]
+	for b in ["b1", "b2", "b3"]:
+		var p := "res://anims/%s/%s.res" % [b, base]
+		if not ResourceLoader.exists(p):
+			continue
+		var lib: AnimationLibrary = load(p)
+		if anim.has_animation_library(b):
+			anim.remove_animation_library(b)
+		anim.add_animation_library(b, lib)
+		for n in lib.get_animation_list():
+			EX[n] = "%s/%s" % [b, n]
+			if n in EX_LOOP:
+				lib.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+
+
+## play one of the extra moves; max_t > 0 cuts it short and goes back to idle
+func _play_ex(n: String, blend := 0.2, max_t := 0.0) -> float:
+	if not EX.has(n) or not anim or not anim.has_animation(EX[n]):
+		return 0.0
+	anim.play(EX[n], blend)
+	var l := anim.get_animation(EX[n]).length
+	cut_t = minf(l, max_t) if max_t > 0.0 else 0.0
+	return l if max_t <= 0.0 else minf(l, max_t)
+
+
+func _is_busy_loop() -> bool:
+	var c := String(anim.current_animation)
+	if c in [A.get("dance"), A.get("sing"), A.get("eat")]:
+		return true
+	for n in EX_LOOP:
+		if EX.get(n, "~") == c:
+			return true
+	return false
+
+
+## fall over, then flip back up
+func _fall_combo() -> void:
+	var l := _play_ex("fall", 0.1)
+	if l <= 0.0:
+		_play("sad", 0.2); state = "busy"; busy_t = 2.5
+		return
+	state = "busy"; busy_t = l + 2.2
+	_sfx("oops")
+	get_tree().create_timer(l - 0.15).timeout.connect(func():
+		if mode == "front" and state == "busy":
+			var k := _play_ex("kipup", 0.15)
+			if k > 0.0:
+				busy_t = k + 0.1)
+
+
 func _play(key: String, blend := 0.25) -> void:
+	cut_t = 0.0
+	if EX_VARIANTS.has(key):
+		var opts: Array = []
+		if A.get(key, "") != "":
+			opts.append(A[key])
+		for n in EX_VARIANTS[key]:
+			if EX.has(n):
+				opts.append(EX[n])
+		# keep the usual walk most of the time
+		if key in ["walk", "run"] and A.get(key, "") != "" and randf() < 0.6:
+			opts = [A[key]]
+		if opts.size() > 0:
+			var pick: String = opts.pick_random()
+			if anim and anim.has_animation(pick):
+				anim.play(pick, blend)
+				return
 	var a: String = A.get(key, "")
 	if a == "" and key in ["walk", "run"]:
 		a = A.get("happy", "")
@@ -1004,7 +1091,8 @@ func _open_game() -> void:
 		var ok := _icon_btn("", "Collect", Color(0.4, 1, 0.5), func():
 			_close_popup()
 			_add_coins(coins)
-			_play("happy", 0.2)
+			if score < 15 or _play_ex(["spin_jump", "show_off", "spin"].pick_random(), 0.15) <= 0.0:
+				_play("happy", 0.2)
 			ads.maybe_interstitial()
 			if score >= 15 and not save.get("rated_prompt", false):
 				save["rated_prompt"] = true
@@ -1038,7 +1126,8 @@ func _daily_gift() -> void:
 		save["gift_streak"] = streak
 		_close_popup()
 		_add_coins(amount)
-		_play("happy", 0.2))
+		if _play_ex("jump_big", 0.15) <= 0.0:
+			_play("happy", 0.2))
 	ok.custom_minimum_size = Vector2(0, 86)
 	v.add_child(ok)
 	var tw := c.create_tween().set_loops()
@@ -1130,7 +1219,10 @@ func _scene_done(kind: String) -> void:
 	match kind:
 		"bath": d["clean"] = 100.0
 		"sleep": d["sleep"] = 100.0
-	_play("happy", 0.2)
+	if kind == "sleep" and EX.has("stretch"):
+		_play_ex("stretch", 0.3, 4.5)
+	else:
+		_play("happy", 0.2)
 	_add_coins(10)
 	_refresh_ui()
 	_check_rating()
@@ -1522,12 +1614,27 @@ func _process(delta: float) -> void:
 		busy_t -= delta
 		if busy_t <= 0.0:
 			state = "listen"
-			if anim.current_animation in [A.get("dance"), A.get("sing"), A.get("eat")]:
+			if _is_busy_loop():
 				_play("idle")
+	if cut_t > 0.0:
+		cut_t -= delta
+		if cut_t <= 0.0 and mode == "front" and state != "talk":
+			_play("idle", 0.35)
 	# front pet wanders off if nobody plays with it for a while
 	if mode == "front" and state == "listen" and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP and panel_layer.get_child_count() == 0:
+		if idle_front_t < last_idle_t:
+			next_fidget = randf_range(6.0, 9.0)
 		idle_front_t += delta
+		last_idle_t = idle_front_t
+		if idle_front_t > next_fidget and cut_t <= 0.0:
+			if idle_front_t > 16.0:
+				_play_ex(["sit_shake", "sit_floor", "sit_chair"].pick_random(), 0.4, 25.0 - idle_front_t)
+				next_fidget = 999.0
+			else:
+				_play_ex(FIDGETS.pick_random(), 0.35, 5.0)
+				next_fidget = idle_front_t + randf_range(6.0, 9.0)
 		if idle_front_t > 25.0:
+			cut_t = 0.0
 			_start_roam()
 	var nm := str(_pd().get("name", "pet")) if pet_id != "" else ""
 	match mode:
@@ -1626,14 +1733,39 @@ func _unhandled_input(event: InputEvent) -> void:
 	var feet := (_bone_screen("LeftFoot") + _bone_screen("RightFoot")) * 0.5
 	var scale_px := absf(head.y - feet.y)
 	idle_front_t = 0.0
-	if pos.distance_to(head) < scale_px * 0.3:
-		_play("head", 0.1); state = "busy"; busy_t = 2.0
-		_sfx("oops")
-	elif pos.distance_to(belly) < scale_px * 0.28:
-		_play("belly", 0.1); state = "busy"; busy_t = 2.0
-		_sfx("giggle")
-	elif pos.distance_to(feet) < scale_px * 0.2:
-		_play("sad", 0.2); state = "busy"; busy_t = 2.5
+	var zone := ""
+	if pos.distance_to(head) < scale_px * 0.3: zone = "head"
+	elif pos.distance_to(belly) < scale_px * 0.28: zone = "belly"
+	elif pos.distance_to(feet) < scale_px * 0.2: zone = "feet"
+	if zone == "":
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	tap_n = tap_n + 1 if zone == tap_zone and now - tap_last < 1.6 else 1
+	tap_zone = zone; tap_last = now
+	match zone:
+		"head":
+			if tap_n >= 3:
+				tap_n = 0
+				_fall_combo()
+			else:
+				_sfx("oops")
+				if tap_n == 2 and EX.has("dizzy"):
+					_play_ex("dizzy", 0.1, 3.0); state = "busy"; busy_t = 3.0
+				else:
+					_play("head", 0.1); state = "busy"; busy_t = 2.0
+		"belly":
+			_sfx("giggle")
+			if tap_n >= 4:
+				tap_n = 0
+				_fall_combo()
+				_sfx("giggle")
+			else:
+				_play("belly", 0.1); state = "busy"; busy_t = 2.0
+		"feet":
+			if randf() < 0.4 and EX.has("sit_floor"):
+				_play_ex("sit_floor", 0.25, 3.0); state = "busy"; busy_t = 3.0
+			else:
+				_play("sad", 0.2); state = "busy"; busy_t = 2.5
 
 
 func _bone_screen(bname: String) -> Vector2:
