@@ -206,7 +206,8 @@ func _sfx(name: String, vol_db := 0.0) -> void:
 			add_child(pl)
 			sfx_players.append(pl)
 	pl.stream = stream
-	pl.volume_db = vol_db
+	# even out the loudness of the different sound files
+	pl.volume_db = vol_db + float({"coin": -4.0, "giggle": -2.0, "eat": -2.0, "boing": 2.0, "oops": 1.5, "win": 0.0}.get(name, 0.0))
 	pl.play()
 	deaf_t = maxf(deaf_t, stream.get_length() + 0.35)
 
