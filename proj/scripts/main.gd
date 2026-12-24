@@ -444,14 +444,16 @@ func _strip_root_motion(aname: String) -> void:
 
 # extra moves retargeted from the Hyper3D library (tools/retarget.gd -> res://anims/bN/<model>.res)
 const EX_LOOP := ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8",
-	"walk2", "tiptoe", "goofy_run", "sit_shake", "sit_floor", "sit_chair"]
+	"walk2", "tiptoe", "goofy_run", "sit_shake", "sit_floor", "sit_chair",
+	"flare", "naruto_run", "sprint", "side_run", "sneak", "run_back", "swim"]
 const EX_VARIANTS := {
-	"dance": ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8"],
-	"jump": ["jump_big", "spin_jump", "leap"],
-	"walk": ["walk2", "tiptoe"],
-	"run": ["goofy_run"],
+	"dance": ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8", "flare"],
+	"jump": ["jump_big", "spin_jump", "leap", "jump_fwd"],
+	"walk": ["walk2", "tiptoe", "sneak"],
+	"run": ["goofy_run", "naruto_run", "sprint"],
 }
-const FIDGETS := ["stretch", "idle2", "idle3", "look", "point", "salute", "show_off", "spin"]
+const FIDGETS := ["stretch", "idle2", "idle3", "look", "point", "salute", "show_off", "spin",
+	"throw", "frisbee", "kick", "golf", "fishing", "batter", "goalie_throw"]
 var EX := {}            # move name -> "bN/name"
 var cut_t := 0.0        # >0: go back to idle when it runs out
 var next_fidget := 8.0
@@ -463,7 +465,7 @@ var tap_last := 0.0
 func _load_extra_anims(costume: String) -> void:
 	EX.clear()
 	var base := pet_id if costume == "" else "%s_%s" % [pet_id, costume]
-	for b in ["b1", "b2", "b3"]:
+	for b in ["b1", "b2", "b3", "b4", "b5"]:
 		var p := "res://anims/%s/%s.res" % [b, base]
 		if not ResourceLoader.exists(p):
 			continue
@@ -1091,7 +1093,7 @@ func _open_game() -> void:
 		var ok := _icon_btn("", "Collect", Color(0.4, 1, 0.5), func():
 			_close_popup()
 			_add_coins(coins)
-			if score < 15 or _play_ex(["spin_jump", "show_off", "spin"].pick_random(), 0.15) <= 0.0:
+			if score < 15 or _play_ex(["spin_jump", "show_off", "spin", "flare"].pick_random(), 0.15, 3.0) <= 0.0:
 				_play("happy", 0.2)
 			ads.maybe_interstitial()
 			if score >= 15 and not save.get("rated_prompt", false):
@@ -1628,7 +1630,7 @@ func _process(delta: float) -> void:
 		last_idle_t = idle_front_t
 		if idle_front_t > next_fidget and cut_t <= 0.0:
 			if idle_front_t > 16.0:
-				_play_ex(["sit_shake", "sit_floor", "sit_chair"].pick_random(), 0.4, 25.0 - idle_front_t)
+				_play_ex(["sit_shake", "sit_floor", "sit_chair", "situps"].pick_random(), 0.4, 25.0 - idle_front_t)
 				next_fidget = 999.0
 			else:
 				_play_ex(FIDGETS.pick_random(), 0.35, 5.0)
@@ -1762,7 +1764,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				_play("belly", 0.1); state = "busy"; busy_t = 2.0
 		"feet":
-			if randf() < 0.4 and EX.has("sit_floor"):
+			var r := randf()
+			if r < 0.3 and EX.has("slide"):
+				_play_ex("slide", 0.15); state = "busy"; busy_t = 1.6
+				_sfx("whoosh")
+			elif r < 0.6 and EX.has("sit_floor"):
 				_play_ex("sit_floor", 0.25, 3.0); state = "busy"; busy_t = 3.0
 			else:
 				_play("sad", 0.2); state = "busy"; busy_t = 2.5
