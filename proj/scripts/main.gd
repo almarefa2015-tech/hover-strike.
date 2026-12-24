@@ -215,17 +215,21 @@ func _sfx(name: String, vol_db := 0.0) -> void:
 func _music(on: bool) -> void:
 	if music == null:
 		music = AudioStreamPlayer.new()
-		music.volume_db = -10.0
+		music.volume_db = -8.0
 		add_child(music)
-		for ext in ["ogg", "mp3", "wav"]:
-			if ResourceLoader.exists("res://sfx/music." + ext):
-				music.stream = load("res://sfx/music." + ext)
-				break
-	if music.stream == null:
-		return
 	if on and _setting("music"):
-		if not music.playing:
-			music.play()
+		# pick one of the songs at random each time
+		var songs: Array = []
+		for i in range(0, 10):
+			var nm := "music" if i == 0 else "music_%d" % i
+			for ext in ["ogg", "mp3", "wav"]:
+				if ResourceLoader.exists("res://sfx/%s.%s" % [nm, ext]):
+					songs.append("res://sfx/%s.%s" % [nm, ext])
+					break
+		if songs.is_empty():
+			return
+		music.stream = load(songs.pick_random())
+		music.play()
 	else:
 		music.stop()
 
