@@ -669,6 +669,11 @@ func _build_ui(theme: Theme) -> void:
 	hb.custom_minimum_size = Vector2(110, 58); hb.size = Vector2(110, 58)
 	hb.position = Vector2(720 - 128, 232)
 	ui.add_child(hb)
+	var mv := _icon_btn("", "Moves", Color(1.0, 0.55, 0.85), _show_moves)
+	mv.add_theme_font_size_override("font_size", 24)
+	mv.custom_minimum_size = Vector2(130, 58); mv.size = Vector2(130, 58)
+	mv.position = Vector2(295, 304)
+	ui.add_child(mv)
 
 	# side columns of glowing buttons (care on the left, play on the right)
 	# coins counter
@@ -702,17 +707,19 @@ func _build_ui(theme: Theme) -> void:
 	extra_btns.alignment = BoxContainer.ALIGNMENT_CENTER
 	extra_btns.add_theme_constant_override("separation", 90)
 	ui.add_child(extra_btns)
-	extra_btns.position = Vector2(110, 1150); extra_btns.size = Vector2(500, 110)
-	extra_btns.add_theme_constant_override("separation", 50)
+	extra_btns.position = Vector2(20, 1122); extra_btns.size = Vector2(680, 140)
+	extra_btns.add_theme_constant_override("separation", 30)
 	for spec in [["toilet", "Toilet", Color(1, 0.85, 0.2)], ["game", "Game", Color(0.3, 1, 0.6)], ["wardrobe", "Clothes", Color(0.7, 0.4, 1)]]:
 		var cb := func(): _care(spec[0])
 		var b: Control
 		if ResourceLoader.exists("res://ui/b_%s.png" % spec[0]):
 			b = _img_btn("res://ui/b_%s.png" % spec[0], cb)
-			b.custom_minimum_size = Vector2(110, 110)
+			b.custom_minimum_size = Vector2(210, 128)
+			b.pivot_offset = Vector2(105, 64)
 		else:
 			b = _icon_btn("", spec[1], spec[2], cb)
-			b.custom_minimum_size = Vector2(140, 76)
+			b.custom_minimum_size = Vector2(150, 110)
+			b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			b.add_theme_font_size_override("font_size", 26)
 		extra_btns.add_child(b)
 	var right := VBoxContainer.new()
@@ -801,6 +808,85 @@ func _panel(h: float) -> PanelContainer:
 	p.custom_minimum_size = Vector2(620, h)
 	popup_layer.add_child(p)
 	return p
+
+
+# names shown on the Moves panel (anything missing gets a name made from its id)
+const MOVE_NAMES := {
+	"dance2": "Hip Hop 2", "dance3": "Salsa", "dance4": "Snake Dance", "dance5": "Swing Dance",
+	"dance6": "Moonwalk", "dance7": "Twist", "dance8": "Party Dance", "dance9": "Groove",
+	"flare": "Breakdance", "chicken_dance": "Chicken Dance", "disco": "Disco", "spin": "Spin",
+	"show_off": "Show Off", "jump_big": "Big Jump", "spin_jump": "Spin Jump", "leap": "Leap",
+	"jump_fwd": "Hop", "jump_place": "Bounce", "roll_jump": "Jump & Roll", "jump_far": "Long Jump",
+	"fall": "Fall Down", "kipup": "Flip Up", "stretch": "Stretch", "salute": "Salute", "point": "Point",
+	"look": "Look Around", "gaze": "Daydream", "idle2": "Chill", "idle3": "Relax", "idle4": "Wait",
+	"dizzy": "Dizzy", "sit_shake": "Sit & Swing", "sit_floor": "Sit Down", "sit_chair": "Sit on Chair",
+	"sit2": "Sit 2", "sit3": "Sit 3", "sit4": "Sit 4", "situps": "Sit-ups", "sleep1": "Sleep",
+	"sleep2": "Nap", "sleep3": "Curl Up", "piano": "Play Piano", "ball_balance": "Balance Ball",
+	"armpit": "Smelly!", "horse": "Horse Ride", "throw": "Throw", "throw2": "Throw 2",
+	"frisbee": "Frisbee", "goalie_throw": "Goalie", "kick": "Kick", "kick2": "Kick 2",
+	"flying_kick": "Flying Kick", "boxing": "Boxing", "golf": "Golf", "fishing": "Fishing",
+	"batter": "Baseball", "swim": "Swim", "swim_idle": "Float", "slide": "Slide", "roll": "Roll",
+	"crawl": "Crawl", "crawl_back": "Crawl Back", "walk2": "Walk", "tiptoe": "Tiptoe",
+	"sneak": "Sneak", "old_walk": "Grandpa Walk", "swagger": "Cool Walk", "walk_look": "Explore",
+	"goofy_run": "Goofy Run", "naruto_run": "Ninja Run", "sprint": "Sprint", "carry_run": "Carry Run",
+	"side_run": "Side Run", "run_back": "Run Back", "run_look": "Look Back", "turn_run": "Turn & Run",
+	"stagger": "Wobble", "stumble": "Stumble", "turn": "Turn Around",
+}
+const MOVE_HIDE := ["kipup", "jump_far", "turn"]
+
+func _show_moves() -> void:
+	if mode == "naming" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
+		return
+	if mode == "sleep":
+		_wake()
+		return
+	if mode != "front":
+		_call_pet()
+		return
+	var p := _panel(1040)
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 14)
+	p.add_child(v)
+	v.add_child(_lbl("Moves", 40, Color(1, 0.95, 0.6)))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(0, 800)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 24
+	v.add_child(sc)
+	var g := GridContainer.new(); g.columns = 3
+	g.add_theme_constant_override("h_separation", 10); g.add_theme_constant_override("v_separation", 10)
+	g.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(g)
+	var names: Array = EX.keys()
+	names.sort_custom(func(a, b): return str(MOVE_NAMES.get(a, a)) < str(MOVE_NAMES.get(b, b)))
+	var cols := [Color(1, 0.55, 0.85), Color(0.45, 0.85, 1), Color(1, 0.85, 0.3), Color(0.5, 1, 0.6), Color(0.75, 0.6, 1)]
+	var i := 0
+	for n in names:
+		if n in MOVE_HIDE:
+			continue
+		var label: String = MOVE_NAMES.get(n, String(n).replace("_", " ").capitalize())
+		var b := _icon_btn("", label, cols[i % cols.size()], func(): _do_move(n))
+		b.custom_minimum_size = Vector2(176, 70)
+		b.add_theme_font_size_override("font_size", 21)
+		g.add_child(b)
+		i += 1
+	var ok := _icon_btn("", "Close", Color(0.5, 1, 0.6), _close_popup)
+	ok.custom_minimum_size = Vector2(0, 72)
+	ok.add_theme_font_size_override("font_size", 28)
+	v.add_child(ok)
+
+
+func _do_move(n: String) -> void:
+	_close_popup()
+	if mode != "front":
+		return
+	napping = false
+	idle_front_t = 0.0
+	if n == "fall":
+		_fall_combo()
+		return
+	var l := _play_ex(n, 0.2, 6.0 if n in EX_LOOP else 9.0)
+	if l > 0.0:
+		state = "busy"; busy_t = l
 
 
 func _close_popup() -> void:
@@ -1438,6 +1524,7 @@ func _build_wardrobe_panel() -> void:
 	var sc := ScrollContainer.new()
 	sc.custom_minimum_size = Vector2(0, 260)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.scroll_deadzone = 24
 	vb.add_child(sc)
 	var grid := GridContainer.new(); grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 10); grid.add_theme_constant_override("v_separation", 4)
