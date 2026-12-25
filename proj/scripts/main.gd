@@ -445,19 +445,24 @@ func _strip_root_motion(aname: String) -> void:
 # extra moves retargeted from the Hyper3D library (tools/retarget.gd -> res://anims/bN/<model>.res)
 const EX_LOOP := ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8",
 	"walk2", "tiptoe", "goofy_run", "sit_shake", "sit_floor", "sit_chair",
-	"flare", "naruto_run", "sprint", "side_run", "sneak", "run_back", "swim"]
+	"flare", "naruto_run", "sprint", "side_run", "sneak", "run_back", "swim",
+	"chicken_dance", "disco", "dance9", "sleep1", "sleep2", "sleep3", "sit2", "sit3", "sit4",
+	"old_walk", "swagger", "carry_run", "swim_idle", "ball_balance", "piano"]
 const EX_VARIANTS := {
-	"dance": ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8", "flare"],
-	"jump": ["jump_big", "spin_jump", "leap", "jump_fwd"],
-	"walk": ["walk2", "tiptoe", "sneak"],
-	"run": ["goofy_run", "naruto_run", "sprint"],
+	"dance": ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8", "flare",
+		"chicken_dance", "disco", "dance9"],
+	"jump": ["jump_big", "spin_jump", "leap", "jump_fwd", "jump_place", "roll_jump"],
+	"walk": ["walk2", "tiptoe", "sneak", "old_walk", "swagger"],
+	"run": ["goofy_run", "naruto_run", "sprint", "carry_run"],
 }
 const FIDGETS := ["stretch", "idle2", "idle3", "look", "point", "salute", "show_off", "spin",
-	"throw", "frisbee", "kick", "golf", "fishing", "batter", "goalie_throw"]
+	"throw", "frisbee", "kick", "golf", "fishing", "batter", "goalie_throw",
+	"armpit", "piano", "ball_balance", "gaze", "horse", "flying_kick", "kick2", "throw2", "swim_idle", "boxing"]
 var EX := {}            # move name -> "bN/name"
 var cut_t := 0.0        # >0: go back to idle when it runs out
 var next_fidget := 8.0
 var last_idle_t := 0.0
+var napping := false
 var tap_n := 0
 var tap_zone := ""
 var tap_last := 0.0
@@ -465,7 +470,7 @@ var tap_last := 0.0
 func _load_extra_anims(costume: String) -> void:
 	EX.clear()
 	var base := pet_id if costume == "" else "%s_%s" % [pet_id, costume]
-	for b in ["b1", "b2", "b3", "b4", "b5"]:
+	for b in ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"]:
 		var p := "res://anims/%s/%s.res" % [b, base]
 		if not ResourceLoader.exists(p):
 			continue
@@ -1626,17 +1631,23 @@ func _process(delta: float) -> void:
 	if mode == "front" and state == "listen" and popup_layer.mouse_filter != Control.MOUSE_FILTER_STOP and panel_layer.get_child_count() == 0:
 		if idle_front_t < last_idle_t:
 			next_fidget = randf_range(6.0, 9.0)
+			napping = false
 		idle_front_t += delta
 		last_idle_t = idle_front_t
 		if idle_front_t > next_fidget and cut_t <= 0.0:
 			if idle_front_t > 16.0:
-				_play_ex(["sit_shake", "sit_floor", "sit_chair", "situps"].pick_random(), 0.4, 25.0 - idle_front_t)
+				var pick: String = ["sit_shake", "sit_floor", "sit_chair", "situps", "sit2", "sit3", "sit4",
+					"sleep1", "sleep2", "sleep3"].pick_random()
+				napping = pick.begins_with("sleep")
+				# a nap lasts until he's touched (or about a minute)
+				_play_ex(pick, 0.6, 0.0 if napping else 25.0 - idle_front_t)
 				next_fidget = 999.0
 			else:
 				_play_ex(FIDGETS.pick_random(), 0.35, 5.0)
 				next_fidget = idle_front_t + randf_range(6.0, 9.0)
-		if idle_front_t > 25.0:
+		if idle_front_t > (75.0 if napping else 25.0):
 			cut_t = 0.0
+			napping = false
 			_start_roam()
 	var nm := str(_pd().get("name", "pet")) if pet_id != "" else ""
 	match mode:
@@ -1735,6 +1746,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	var feet := (_bone_screen("LeftFoot") + _bone_screen("RightFoot")) * 0.5
 	var scale_px := absf(head.y - feet.y)
 	idle_front_t = 0.0
+	if napping:
+		# woken from a nap: stretch first
+		napping = false
+		idle_front_t = 0.0
+		_play_ex("stretch", 0.3, 4.5); state = "busy"; busy_t = 4.0
+		return
 	var zone := ""
 	if pos.distance_to(head) < scale_px * 0.3: zone = "head"
 	elif pos.distance_to(belly) < scale_px * 0.28: zone = "belly"
