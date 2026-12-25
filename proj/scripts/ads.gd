@@ -5,10 +5,9 @@ extends Node
 ## categories are also blocked in the AdMob console.
 ## Off Android (editor, tests) a short stand-in screen keeps the reward flow working.
 
-# Google sample test IDs until the Talking Pets ad units are created
-const APP_ID := "ca-app-pub-3940256099942544~3347511713"
-const INTERSTITIAL_ID := "ca-app-pub-3940256099942544/1033173712"
-const REWARDED_ID := "ca-app-pub-3940256099942544/5224354917"
+const APP_ID := "ca-app-pub-2190356904946294~9643253278"
+const INTERSTITIAL_ID := "ca-app-pub-2190356904946294/3848321918"
+const REWARDED_ID := "ca-app-pub-2190356904946294/5217243904"
 const INTERSTITIAL_EVERY := 4   # care actions between full-screen ads
 const MIN_GAP := 90.0           # seconds between full-screen ads
 

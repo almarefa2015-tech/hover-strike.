@@ -56,7 +56,9 @@ jobs:
           M=android/build/AndroidManifest.xml
           grep -q 'xmlns:tools' $M || sed -i 's#<manifest #<manifest xmlns:tools="http://schemas.android.com/tools" #' $M
           # Families policy: no advertising ID in an app for children
-          grep -q 'AD_ID' $M || sed -i 's#</manifest>#    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove"/>\n</manifest>#' $M
+          for perm in com.google.android.gms.permission.AD_ID android.permission.ACCESS_ADSERVICES_AD_ID android.permission.ACCESS_ADSERVICES_ATTRIBUTION android.permission.ACCESS_ADSERVICES_TOPICS; do
+            grep -q "$perm" $M || sed -i "s#</manifest>#    <uses-permission android:name=\"$perm\" tools:node=\"remove\"/>\n</manifest>#" $M
+          done
           tail -5 $M
 
       - name: Export AAB (+ test APK)
