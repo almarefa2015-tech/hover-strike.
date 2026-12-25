@@ -447,17 +447,19 @@ const EX_LOOP := ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "d
 	"walk2", "tiptoe", "goofy_run", "sit_shake", "sit_floor", "sit_chair",
 	"flare", "naruto_run", "sprint", "side_run", "sneak", "run_back", "swim",
 	"chicken_dance", "disco", "dance9", "sleep1", "sleep2", "sleep3", "sit2", "sit3", "sit4",
-	"old_walk", "swagger", "carry_run", "swim_idle", "ball_balance", "piano"]
+	"old_walk", "swagger", "carry_run", "swim_idle", "ball_balance", "piano",
+	"power_walk", "walk3", "walk4", "sneak2", "swim2", "zombie", "knee_slide", "reading"]
 const EX_VARIANTS := {
 	"dance": ["dance2", "dance3", "dance4", "dance5", "dance6", "dance7", "dance8", "flare",
 		"chicken_dance", "disco", "dance9"],
-	"jump": ["jump_big", "spin_jump", "leap", "jump_fwd", "jump_place", "roll_jump"],
-	"walk": ["walk2", "tiptoe", "sneak", "old_walk", "swagger"],
+	"jump": ["jump_big", "spin_jump", "leap", "jump_fwd", "jump_place", "roll_jump", "vault", "land_roll"],
+	"walk": ["walk2", "tiptoe", "sneak", "old_walk", "swagger", "power_walk", "walk3", "walk4", "sneak2"],
 	"run": ["goofy_run", "naruto_run", "sprint", "carry_run"],
 }
 const FIDGETS := ["stretch", "idle2", "idle3", "look", "point", "salute", "show_off", "spin",
 	"throw", "frisbee", "kick", "golf", "fishing", "batter", "goalie_throw",
-	"armpit", "piano", "ball_balance", "gaze", "horse", "flying_kick", "kick2", "throw2", "swim_idle", "boxing"]
+	"armpit", "piano", "ball_balance", "gaze", "horse", "flying_kick", "kick2", "throw2", "swim_idle", "boxing",
+	"reading", "magic_chant", "magic", "touch", "push_button", "carry_bag", "zombie"]
 var EX := {}            # move name -> "bN/name"
 var cut_t := 0.0        # >0: go back to idle when it runs out
 var next_fidget := 8.0
@@ -470,7 +472,7 @@ var tap_last := 0.0
 func _load_extra_anims(costume: String) -> void:
 	EX.clear()
 	var base := pet_id if costume == "" else "%s_%s" % [pet_id, costume]
-	for b in ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"]:
+	for b in ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10"]:
 		var p := "res://anims/%s/%s.res" % [b, base]
 		if not ResourceLoader.exists(p):
 			continue
@@ -831,8 +833,12 @@ const MOVE_NAMES := {
 	"goofy_run": "Goofy Run", "naruto_run": "Ninja Run", "sprint": "Sprint", "carry_run": "Carry Run",
 	"side_run": "Side Run", "run_back": "Run Back", "run_look": "Look Back", "turn_run": "Turn & Run",
 	"stagger": "Wobble", "stumble": "Stumble", "turn": "Turn Around",
+	"reading": "Read a Book", "magic_chant": "Magic Spell", "magic": "Magic Fire", "carry_bag": "Heavy Bag",
+	"swim2": "Swim 2", "vault": "Vault", "spin_run": "Spin Run", "zombie": "Zombie Walk",
+	"power_walk": "Fast Walk", "knee_slide": "Knee Slide", "land_roll": "Land & Roll", "touch": "Touch",
+	"push_button": "Push Button", "walk3": "Stroll", "walk4": "Walk 2", "sneak2": "Creep",
 }
-const MOVE_HIDE := ["kipup", "jump_far", "turn"]
+const MOVE_HIDE := ["kipup", "jump_far", "turn", "climb", "climb_idle"]
 
 func _show_moves() -> void:
 	if mode == "naming" or popup_layer.mouse_filter == Control.MOUSE_FILTER_STOP:
