@@ -1,0 +1,83 @@
+name: Talking Pets release (AAB with AdMob)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Editor settings, templates, SDK 36, build key
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates/
+          mv /root/.local/share/godot/export_templates/4.3.stable ~/.local/share/godot/export_templates/4.3.stable || true
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore /tmp/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          # build key only: the AAB is re-signed with the permanent upload key afterwards (the key never goes to GitHub)
+          keytool -keyalg RSA -genkeypair -alias build -keypass build123 -keystore /tmp/build.keystore -storepass build123 -dname "CN=build" -validity 9999 -deststoretype pkcs12
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;35.0.0" > /dev/null || ls $ANDROID_HOME
+          mkdir -p ~/.config/godot
+          godot --headless -e --quit || true
+          SETTINGS=$(ls ~/.config/godot/editor_settings-4*.tres | head -1)
+          echo "export/android/android_sdk_path = \"$ANDROID_HOME\"" >> $SETTINGS
+          echo "export/android/java_sdk_path = \"/usr/lib/jvm/java-17-openjdk-amd64\"" >> $SETTINGS
+          echo "export/android/debug_keystore = \"/tmp/debug.keystore\"" >> $SETTINGS
+          echo "export/android/debug_keystore_user = \"androiddebugkey\"" >> $SETTINGS
+          echo "export/android/debug_keystore_pass = \"android\"" >> $SETTINGS
+
+      - name: AdMob Android plugin binaries
+        working-directory: proj
+        run: |
+          mkdir -p addons/admob/android/bin
+          ok=""
+          for tag in v4.0.1 v4.1.0 v4.0.3 v4.0.2; do
+            url="https://github.com/poingstudios/godot-admob-android/releases/download/$tag/poing-godot-admob-android-v4.3.0.zip"
+            if wget -q "$url" -O /tmp/admob.zip; then echo "got $tag"; ok=1; break; fi
+          done
+          test -n "$ok"
+          unzip -o /tmp/admob.zip -d addons/admob/android/bin
+          find addons/admob/android/bin | head -30
+
+      - name: Import and install Android build template
+        working-directory: proj
+        run: |
+          godot --headless --import >/dev/null 2>&1 || true
+          mkdir -p android/build
+          unzip -q -o ~/.local/share/godot/export_templates/4.3.stable/android_source.zip -d android/build
+          echo "4.3.stable" > android/.build_version
+          touch android/build/.gdignore
+          M=android/build/AndroidManifest.xml
+          grep -q 'xmlns:tools' $M || sed -i 's#<manifest #<manifest xmlns:tools="http://schemas.android.com/tools" #' $M
+          # Families policy: no advertising ID in an app for children
+          grep -q 'AD_ID' $M || sed -i 's#</manifest>#    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove"/>\n</manifest>#' $M
+          tail -5 $M
+
+      - name: Export AAB (+ test APK)
+        working-directory: proj
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /tmp/build.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: build
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: build123
+        run: |
+          mkdir -p build
+          godot --headless --export-release "AndroidRelease" build/talkingpets.aab 2>&1 | tail -40
+          godot --headless --export-release "AndroidGradleAPK" build/talkingpets-ads.apk 2>&1 | tail -20
+          ls -la build
+          test -s build/talkingpets.aab
+
+      - name: Publish build (to be re-signed)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pets-unsigned-${{ github.run_number }}
+          name: Talking Pets build ${{ github.run_number }} (not for upload - being re-signed)
+          prerelease: true
+          files: |
+            proj/build/talkingpets.aab
+            proj/build/talkingpets-ads.apk
