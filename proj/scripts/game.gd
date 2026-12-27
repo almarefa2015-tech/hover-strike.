@@ -30,10 +30,27 @@ var best_level := 1
 var rated := false
 var rate_asks := 0
 var sound_on := true
+var music_vol := 0.8
+var sfx_vol := 1.0
 
 
 func _ready() -> void:
 	load_data()
+	# separate buses so the music can be turned down while battle sounds stay
+	for bus in ["Music", "SFX"]:
+		if AudioServer.get_bus_index(bus) == -1:
+			AudioServer.add_bus()
+			AudioServer.set_bus_name(AudioServer.bus_count - 1, bus)
+			AudioServer.set_bus_send(AudioServer.bus_count - 1, "Master")
+	apply_volumes()
+
+
+func apply_volumes() -> void:
+	for pair in [["Music", music_vol], ["SFX", sfx_vol]]:
+		var i := AudioServer.get_bus_index(pair[0])
+		if i != -1:
+			AudioServer.set_bus_volume_db(i, linear_to_db(maxf(pair[1], 0.0001)))
+			AudioServer.set_bus_mute(i, pair[1] <= 0.001)
 
 
 func load_data() -> void:
@@ -45,6 +62,8 @@ func load_data() -> void:
 	rated = bool(cf.get_value("game", "rated", false))
 	rate_asks = int(cf.get_value("game", "rate_asks", 0))
 	sound_on = bool(cf.get_value("game", "sound_on", true))
+	music_vol = float(cf.get_value("game", "music_vol", 0.8))
+	sfx_vol = float(cf.get_value("game", "sfx_vol", 1.0))
 
 
 func save_data() -> void:
@@ -53,6 +72,8 @@ func save_data() -> void:
 	cf.set_value("game", "rated", rated)
 	cf.set_value("game", "rate_asks", rate_asks)
 	cf.set_value("game", "sound_on", sound_on)
+	cf.set_value("game", "music_vol", music_vol)
+	cf.set_value("game", "sfx_vol", sfx_vol)
 	cf.save(SAVE_PATH)
 
 
