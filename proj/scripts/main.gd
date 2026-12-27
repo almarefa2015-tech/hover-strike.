@@ -79,10 +79,13 @@ func _neon_button(id: String, text: String, col: Color, cb: Callable) -> Button:
 	b.focus_mode = Control.FOCUS_NONE
 	var ip := "res://ui/m_%s.png" % id
 	if ResourceLoader.exists(ip):
+		# picture only: the glowing symbol says what the button does (the level tile keeps its number)
 		b.icon = load(ip)
 		b.expand_icon = true
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
+		b.text = str(Game.level) if id == "level" else ""
+		b.tooltip_text = text
 	b.add_theme_font_size_override("font_size", 15)
 	for st in ["font_color", "font_hover_color", "font_pressed_color"]:
 		b.add_theme_color_override(st, col.lightened(0.35))
