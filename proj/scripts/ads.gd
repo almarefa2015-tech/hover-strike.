@@ -1,5 +1,5 @@
 extends Node
-## AdMob for Naughty Tank (Android only). The game is for kids too, so every
+## AdMob for Tank Fury (Android only). The game is for kids too, so every
 ## request is child-directed, under age of consent and rated G (Families policy).
 ## Interstitials show between stages, at most once every MIN_GAP seconds.
 

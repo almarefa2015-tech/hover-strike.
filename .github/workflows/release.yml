@@ -74,7 +74,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: release-${{ github.run_number }}
-          name: Naughty Tank release build ${{ github.run_number }}
+          name: Tank Fury release build ${{ github.run_number }}
           prerelease: true
           files: |
             proj/build/naughtytank.aab

@@ -42,7 +42,7 @@ func show_menu() -> void:
 	scr.anchor_bottom = 0.722
 	scr.add_theme_constant_override("separation", 4)
 	menu.add_child(scr)
-	var t := _label("NAUGHTY TANK", 26, Color(1.0, 0.35, 0.3))
+	var t := _label("TANK FURY", 28, Color(1.0, 0.35, 0.3))
 	t.add_theme_color_override("font_outline_color", Color(0.6, 0.0, 0.0, 0.8))
 	t.add_theme_constant_override("outline_size", 8)
 	scr.add_child(t)
@@ -216,7 +216,7 @@ func _show_help() -> void:
 	txt.add_theme_font_size_override("font_size", 24)
 	txt.add_theme_color_override("font_color", Color(0.2, 0.15, 0.1))
 	v.add_child(txt)
-	var mail := make_button("Email us: " + Game.SUPPORT_EMAIL, func(): OS.shell_open("mailto:" + Game.SUPPORT_EMAIL + "?subject=Naughty%20Tank"), Color(0.25, 0.5, 0.9))
+	var mail := make_button("Email us: " + Game.SUPPORT_EMAIL, func(): OS.shell_open("mailto:" + Game.SUPPORT_EMAIL + "?subject=Tank%20Fury"), Color(0.25, 0.5, 0.9))
 	mail.add_theme_font_size_override("font_size", 20)
 	v.add_child(mail)
 	_close_btn(v)
