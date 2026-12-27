@@ -42,9 +42,12 @@ func show_menu() -> void:
 	scr.anchor_bottom = 0.722
 	scr.add_theme_constant_override("separation", 4)
 	menu.add_child(scr)
-	var t := _label("TANK FURY", 28, Color(1.0, 0.35, 0.3))
-	t.add_theme_color_override("font_outline_color", Color(0.6, 0.0, 0.0, 0.8))
-	t.add_theme_constant_override("outline_size", 8)
+	var t := TextureRect.new()
+	t.texture = load("res://ui/title_logo.png")
+	t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	t.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	t.size_flags_stretch_ratio = 0.62
+	t.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scr.add_child(t)
 	var grid := GridContainer.new()
 	grid.columns = 3
