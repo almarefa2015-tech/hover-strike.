@@ -802,7 +802,7 @@ func _player_fire(tgt: Node3D) -> void:
 		aim = (tgt.position + Vector3.UP * 2.0 - muzzle).normalized()
 	match weapon:
 		"electric":
-			_lightning(muzzle, w)
+			_zap(muzzle, tgt, w)
 		"napalm":
 			for i in 2:
 				var spread := aim.rotated(Vector3.UP, rng.randf_range(-0.12, 0.12))
@@ -811,6 +811,30 @@ func _player_fire(tgt: Node3D) -> void:
 			_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.4).normalized() * w["speed"], w, true, tgt)
 		_:
 			_shot(muzzle, aim * w["speed"], w, true)
+
+
+## Electric beam: while the trigger is held a lightning beam stays locked on one enemy,
+## draining its health. A shocked vehicle keeps moving but panics and runs away from
+## the player, so the player has to chase it and keep the beam on it to finish it.
+func _zap(from: Vector3, tgt: Node3D, w: Dictionary) -> void:
+	var target := tgt
+	if target == null or not units.has(target):
+		target = null
+		var fwd := Vector2(sin(yaw), cos(yaw))
+		var bd := 45.0
+		for u: Node3D in units:
+			var d := Vector2(u.position.x - from.x, u.position.z - from.z)
+			var dist := d.length()
+			if dist < bd and dist > 0.1 and absf(fwd.angle_to(d / dist)) < 0.6:
+				bd = dist
+				target = u
+	if target == null:
+		_bolt(from, from + Vector3(sin(yaw), 0, cos(yaw)) * 25.0, w["color"])
+		return
+	_bolt(from, target.position + Vector3.UP * 2.5, w["color"])
+	if KINDS[target.get_meta("kind")].has("spd"):
+		target.set_meta("shocked", 1.6)
+	_damage(target, w["dmg"])
 
 
 func _lightning(from: Vector3, w: Dictionary) -> void:
@@ -1248,6 +1272,27 @@ func _update_units(dt: float) -> void:
 		var to := ppos - u.position
 		var dist := Vector2(to.x, to.z).length()
 		var spd: float = k["spd"] * slow
+		# electrocuted: sparks crawl over it and it flees from the player, too dazed to shoot
+		var sh: float = u.get_meta("shocked", 0.0)
+		if sh > 0.0:
+			sh -= dt
+			u.set_meta("shocked", sh)
+			if rng.randf() < dt * 6.0:
+				var c := u.position + Vector3.UP * 2.0
+				_bolt(c, c + Vector3(rng.randf_range(-1, 1), rng.randf_range(0.2, 1.2), rng.randf_range(-1, 1)).normalized() * 3.0, Game.WEAPONS["electric"]["color"])
+			if spd > 0.0:
+				var away := atan2(-to.x, -to.z) + sin(t * 7.0 + u.position.x) * 0.5
+				u.rotation.y = lerp_angle(u.rotation.y, away, 1.0 - exp(-5.0 * dt))
+				var ff := Vector3(sin(u.rotation.y), 0, cos(u.rotation.y))
+				u.position += ff * spd * 1.3 * dt
+				if not k.has("fly"):
+					var up2 := _push_props(Vector2(u.position.x, u.position.z), float(k["r"]))
+					u.position.x = up2.x
+					u.position.z = up2.y
+				var gy2 := height(u.position.x, u.position.z) + float(k.get("fly", 0.0))
+				u.position.y = lerpf(u.position.y, gy2, 1.0 - exp(-8.0 * dt))
+				u.set_meta("alert", true)
+				continue
 		var alert: bool = u.get_meta("alert", false)
 		var parked: bool = u.get_meta("parked", false)
 		# parked helicopters lift off when the player comes near the base

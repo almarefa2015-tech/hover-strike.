@@ -13,7 +13,7 @@ const WEAPONS := {
 	"mgun": {"name": "MACHINE GUN", "dmg": 5.0, "rate": 0.07, "speed": 130.0, "splash": 0.8, "ammo": 400, "color": Color(1.0, 1.0, 0.6)},
 	"napalm": {"name": "FIRE", "dmg": 6.0, "rate": 0.06, "speed": 40.0, "splash": 2.5, "ammo": 300, "color": Color(1.0, 0.4, 0.05)},
 	"freeze": {"name": "FREEZE", "dmg": 10.0, "rate": 0.45, "speed": 70.0, "splash": 4.0, "ammo": 30, "color": Color(0.5, 0.85, 1.0)},
-	"electric": {"name": "ELECTRIC", "dmg": 30.0, "rate": 0.55, "speed": 0.0, "splash": 0.0, "ammo": 40, "color": Color(0.6, 0.8, 1.0)},
+	"electric": {"name": "ELECTRIC", "dmg": 4.5, "rate": 0.12, "speed": 0.0, "splash": 0.0, "ammo": 160, "color": Color(0.6, 0.8, 1.0)},
 	"missile": {"name": "MISSILES", "dmg": 45.0, "rate": 0.7, "speed": 55.0, "splash": 6.0, "ammo": 24, "color": Color(1.0, 0.55, 0.15)},
 	"mega": {"name": "MEGA BOMB", "dmg": 400.0, "rate": 1.5, "speed": 45.0, "splash": 22.0, "ammo": 2, "color": Color(1.0, 0.9, 0.3)},
 }
