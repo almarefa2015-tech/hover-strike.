@@ -86,6 +86,8 @@ func _neon_button(id: String, text: String, col: Color, cb: Callable) -> Button:
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
 		b.text = str(Game.level) if id == "level" else ""
 		b.tooltip_text = text
+		if id == "level":
+			b.add_theme_font_size_override("font_size", 24)
 	b.add_theme_font_size_override("font_size", 15)
 	for st in ["font_color", "font_hover_color", "font_pressed_color"]:
 		b.add_theme_color_override(st, col.lightened(0.35))
