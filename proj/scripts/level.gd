@@ -82,10 +82,34 @@ var cross_mat: StandardMaterial3D
 
 var glow_mats := {}
 
+# ---- online co-op (see coop.gd); empty when playing solo
+var coop: Node = null
+var guest := false            # this phone mirrors the host's battle
+var ally: Node3D              # the friend's tank as seen on this phone
+var ally_alive := true
+var ally_target := Vector3.ZERO
+var ally_yaw := 0.0
+var next_id := 0
+var guest_hurt := 0.0         # host: total damage dealt to the guest so far
+var guest_hurt_seen := 0.0    # guest: how much of that is already applied
+var dmg_sent := {}            # guest: total damage this phone did to each unit id
+var dmg_applied := {}         # host: guest damage already applied per unit id
+var fire_ev: Array = []       # recent "who fired at whom" events, for the other phone's eyes
+var ev_seq := 0
+var ev_seen := 0
+var taken: Array = []         # guest: pickup ids collected here
+var dead_t := 0.0             # respawn countdown after this tank is destroyed
+var remote_score := 0
+
 
 func _ready() -> void:
 	rng.randomize()
 	stage = clampi(Game.level, 1, Game.MAX_STAGE)
+	if not Game.coop.is_empty():
+		# both phones build the identical map and enemy base from the room seed
+		rng.seed = int(Game.coop["seed"])
+		stage = int(Game.coop["stage"])
+		guest = not bool(Game.coop["host"])
 	diff = 1.0 + 0.2 * (stage - 1)
 	noise.seed = 7 + Game.level
 	noise.frequency = 0.008
@@ -98,6 +122,8 @@ func _ready() -> void:
 	weapons = {"shell": -1}
 	_update_weapon_label()
 	flash("DESTROY THE ENEMY HQ!", 3.5)
+	if not Game.coop.is_empty():
+		_coop_start()
 
 
 # ---------------------------------------------------------------- world
@@ -244,6 +270,8 @@ func _spawn(kind: String, pos: Vector2, facing := PI) -> Node3D:
 	u.set_meta("max", float(k["hp"]) * diff)
 	u.set_meta("cd", rng.randf_range(0.5, 2.0))
 	u.set_meta("frozen", 0.0)
+	u.set_meta("id", next_id)
+	next_id += 1
 	add_child(u)
 	units.append(u)
 	return u
@@ -368,6 +396,8 @@ func _spawn_pickup(kind: String, pos: Vector2) -> void:
 		p.add_child(lbl)
 	p.position = Vector3(pos.x, height(pos.x, pos.y), pos.y)
 	p.set_meta("kind", kind)
+	p.set_meta("id", next_id)
+	next_id += 1
 	add_child(p)
 	pickups.append(p)
 
@@ -657,14 +687,22 @@ func _process(dt: float) -> void:
 		_update_shots(dt)
 		_update_camera(dt)
 		return
-	_update_player(dt)
-	_update_units(dt)
+	if coop:
+		_coop_tick(dt)
+	if dead_t > 0.0:
+		_respawn_tick(dt)
+	else:
+		_update_player(dt)
+	if guest:
+		_guest_units(dt)
+	else:
+		_update_units(dt)
 	_update_shots(dt)
 	_update_pickups(dt)
 	_update_camera(dt)
 	hp_bar.value = player_hp / player_max * 100.0
 	var left := units.filter(func(u): return KINDS[u.get_meta("kind")].has("spd")).size()
-	lbl_info.text = "Score %d   Enemies %d" % [score, left]
+	lbl_info.text = "Score %d   Enemies %d" % [remote_score if guest else score, left]
 
 
 func _update_player(dt: float) -> void:
@@ -811,6 +849,13 @@ func _player_fire(tgt: Node3D) -> void:
 			_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.4).normalized() * w["speed"], w, true, tgt)
 		_:
 			_shot(muzzle, aim * w["speed"], w, true)
+	if coop and guest:
+		# let the host phone draw this shot coming out of our tank
+		var tp := muzzle + aim * 40.0 if tgt == null else tgt.position + Vector3.UP * 2.0
+		ev_seq += 1
+		fire_ev.append([ev_seq, weapon, snappedf(tp.x, 0.1), snappedf(tp.y, 0.1), snappedf(tp.z, 0.1)])
+		if fire_ev.size() > 8:
+			fire_ev.pop_front()
 
 
 ## Electric beam: while the trigger is held a lightning beam stays locked on one enemy,
@@ -1146,8 +1191,11 @@ func _update_shots(dt: float) -> void:
 					hit = true
 					break
 		else:
-			if (n.position - (player.position + Vector3.UP * 1.5)).length() < 3.2:
+			if dead_t <= 0.0 and player.visible and (n.position - (player.position + Vector3.UP * 1.5)).length() < 3.2:
 				hit = true
+			elif ally != null and ally.visible and (n.position - (ally.position + Vector3.UP * 1.5)).length() < 3.2:
+				hit = true
+				s["on_ally"] = true
 			else:
 				for u: Node3D in units:
 					if _is_cover(u) and Vector2(n.position.x - u.position.x, n.position.z - u.position.z).length() < float(KINDS[u.get_meta("kind")]["r"]) * 0.85 and n.position.y < u.position.y + float(u.get_child(0).get_meta("height", 8.0)):
@@ -1175,6 +1223,8 @@ func _explode_shot(s: Dictionary) -> void:
 		_ice_burst(p)
 	else:
 		_explosion(p, splash * 0.6 + 1.0, s["col"])
+	if s.get("cosmetic", false):
+		return
 	if s["mine"]:
 		for u: Node3D in units.duplicate():
 			if _flying(u) and s.get("kind", "") != "missile":
@@ -1186,6 +1236,8 @@ func _explode_shot(s: Dictionary) -> void:
 					_freeze_unit(u, 4.0)
 		if splash > 15.0:
 			shake = 1.2
+	elif s.get("on_ally", false):
+		_hurt_tank(ally, s["dmg"])
 	elif not s.get("blocked", false):
 		_hurt_player(s["dmg"])
 		match s.get("effect", ""):
@@ -1208,11 +1260,25 @@ func _hurt_player(d: float) -> void:
 		player_hp = 0.0
 		_explosion(player.position, 8.0, Color(1, 0.6, 0.2))
 		player.visible = false
-		_end(false)
+		if coop:
+			# co-op: come back after a few seconds unless the friend is down too
+			_flamethrower(false)
+			firing = false
+			dead_t = 6.0
+			flash("TANK DOWN! RESPAWNING...", 3.0)
+			if not guest and not ally_alive:
+				_end(false)
+		else:
+			_end(false)
 
 
 func _damage(u: Node3D, d: float) -> void:
 	if not units.has(u):
+		return
+	if guest:
+		var id: int = u.get_meta("id")
+		dmg_sent[str(id)] = float(dmg_sent.get(str(id), 0.0)) + d
+		_alert(u)
 		return
 	var hp: float = u.get_meta("hp") - d
 	u.set_meta("hp", hp)
@@ -1224,11 +1290,12 @@ func _damage(u: Node3D, d: float) -> void:
 func _destroy(u: Node3D) -> void:
 	var k: Dictionary = KINDS[u.get_meta("kind")]
 	units.erase(u)
-	score += int(k["pts"])
+	if not guest:
+		score += int(k["pts"])
 	var big: float = k["size"] * 0.5
 	_explosion(u.position + Vector3.UP * 2.0, big, Color(1.0, 0.55, 0.15))
 	shake = maxf(shake, clampf(big / 12.0, 0.3, 1.5))
-	if k.has("boom"):
+	if k.has("boom") and not guest:
 		# fuel tanks hurt everything near them
 		var r: float = k["boom"]
 		for o: Node3D in units.duplicate():
@@ -1236,7 +1303,9 @@ func _destroy(u: Node3D) -> void:
 				_damage(o, 150.0)
 		if (player.position - u.position).length() < r:
 			_hurt_player(15.0)
-	if k.has("drop"):
+	if guest:
+		pass
+	elif k.has("drop"):
 		_spawn_pickup(k["drop"], Vector2(u.position.x, u.position.z) + Vector2(0, -12))
 	elif k.has("spd") and rng.randf() < 0.2:
 		_spawn_pickup("health", Vector2(u.position.x, u.position.z))
@@ -1247,19 +1316,30 @@ func _destroy(u: Node3D) -> void:
 		var tw := create_tween()
 		tw.tween_property(u, "position:y", u.position.y - float(u.get_child(0).get_meta("height", 10.0)) * 0.6, 1.2)
 		tw.tween_callback(func(): _smoke(u.position + Vector3.UP * 2.0))
-	if u == hq:
+	if u == hq and not guest:
 		_end(true)
 	elif u.get_meta("kind") == "factory":
 		flash("FACTORY DESTROYED!", 2.0)
 
 
+## The tank an enemy goes after: in co-op the closer of the two living tanks.
+func _enemy_target(u: Node3D) -> Node3D:
+	var me_ok := dead_t <= 0.0
+	if ally == null or not ally_alive or not ally.visible:
+		return player
+	if not me_ok:
+		return ally
+	return ally if u.position.distance_squared_to(ally.position) < u.position.distance_squared_to(player.position) else player
+
+
 func _update_units(dt: float) -> void:
-	var ppos := player.position
 	for u: Node3D in units:
 		var kind: String = u.get_meta("kind")
 		var k: Dictionary = KINDS[kind]
 		if not k.has("rng"):
 			continue
+		var tnode := _enemy_target(u)
+		var ppos := tnode.position
 		var fz: float = u.get_meta("frozen")
 		var slow := 1.0
 		if fz > 0.0:
@@ -1334,21 +1414,22 @@ func _update_units(dt: float) -> void:
 			var special: String = ""
 			if kind in ["enemy_tank", "walker"] and stage >= 2 and rng.randf() < float([0.0, 0.3, 0.5][stage - 1]):
 				special = ["napalm", "freeze", "electric", "missile"][rng.randi() % 4]
+			_note_fire(u, tnode, special)
 			if special == "electric":
 				_bolt(muzzle, ppos + Vector3.UP * 1.5, Game.WEAPONS["electric"]["color"])
-				_hurt_player(w["dmg"] * 1.5)
+				_hurt_tank(tnode, w["dmg"] * 1.5)
 			elif special != "":
 				var sw: Dictionary = Game.WEAPONS[special]
 				w["color"] = sw["color"]
 				w["effect"] = special
 				w["dmg"] = w["dmg"] * 1.3
 				if special == "missile":
-					_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 32.0, w, false, player, 5.0)
+					_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 32.0, w, false, tnode, 5.0)
 				else:
 					_shot(muzzle, aim * 42.0, w, false)
 			elif k.get("homing", false):
 				w["color"] = Color(1.0, 0.6, 0.1)
-				_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 30.0, w, false, player, 5.0)
+				_shot(muzzle + Vector3.UP, (aim + Vector3.UP * 0.6).normalized() * 30.0, w, false, tnode, 5.0)
 			else:
 				_shot(muzzle, aim * w["speed"], w, false)
 		u.set_meta("cd", cd)
@@ -1378,6 +1459,8 @@ func _update_pickups(dt: float) -> void:
 				weapon = kind
 				_update_weapon_label()
 				flash(w["name"] + "!", 2.0)
+			if guest:
+				taken.append(int(p.get_meta("id")))
 			pickups.erase(p)
 			p.queue_free()
 
@@ -1469,6 +1552,8 @@ func _end(won: bool, quit := false) -> void:
 		return
 	done = true
 	firing = false
+	if coop and not guest:
+		_coop_send(1 if won else 2)
 	if quit:
 		finished.emit(false)
 		return
@@ -1507,6 +1592,252 @@ func _end(won: bool, quit := false) -> void:
 		var c := CenterContainer.new()
 		c.add_child(rate)
 		box.add_child(c)
+
+
+# ---------------------------------------------------------------- co-op
+
+func _coop_start() -> void:
+	coop = load("res://scripts/coop.gd").new()
+	add_child(coop)
+	coop.setup(str(Game.coop["code"]), not guest)
+	ally = Node3D.new()
+	ally.add_child(Game.make_model("hover_tank", 7.0))
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(0.3, 1.0, 0.5)
+	glow.light_energy = 3.0
+	glow.omni_range = 8.0
+	glow.position = Vector3(0, 0.4, 0)
+	ally.add_child(glow)
+	var tag := Label3D.new()
+	tag.text = "FRIEND"
+	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	tag.font_size = 110
+	tag.outline_size = 24
+	tag.modulate = Color(0.45, 1.0, 0.55)
+	tag.position.y = 6.5
+	tag.no_depth_test = true
+	ally.add_child(tag)
+	# the host starts on the left, the guest a little to the right
+	var host_pos := Vector3(-20, 0, -170)
+	var guest_pos := Vector3(-6, 0, -170)
+	player.position = guest_pos if guest else host_pos
+	ally.position = host_pos if guest else guest_pos
+	ally_target = ally.position
+	add_child(ally)
+	flash("CO-OP: DESTROY THE HQ TOGETHER!", 3.5)
+
+
+func _coop_tick(dt: float) -> void:
+	var r: Dictionary = coop.remote
+	if coop.last_heard > 15.0 and not done:
+		if guest:
+			flash("CONNECTION LOST", 3.0)
+			_end(false)
+			return
+		elif ally.visible:
+			ally.visible = false
+			ally_alive = false
+			flash("FRIEND DISCONNECTED", 3.0)
+	if not r.is_empty():
+		ally_target = Vector3(float(r.get("px", 0)), float(r.get("py", 0)), float(r.get("pz", 0)))
+		ally_yaw = float(r.get("yaw", 0))
+		ally_alive = int(r.get("alive", 1)) == 1
+		ally.visible = ally_alive and coop.last_heard < 15.0
+		if guest:
+			_guest_apply(r)
+		else:
+			_host_apply(r)
+	ally.position = ally.position.lerp(ally_target, 1.0 - exp(-10.0 * dt))
+	ally.rotation.y = lerp_angle(ally.rotation.y, ally_yaw, 1.0 - exp(-10.0 * dt))
+	if not done:
+		_coop_send(0)
+
+
+func _coop_send(end_flag: int) -> void:
+	var st := {"px": snappedf(player.position.x, 0.05), "py": snappedf(player.position.y, 0.05),
+		"pz": snappedf(player.position.z, 0.05), "yaw": snappedf(yaw, 0.01),
+		"alive": 1 if dead_t <= 0.0 and player_hp > 0.0 else 0, "ev": fire_ev}
+	if guest:
+		var alive := {}
+		for u: Node3D in units:
+			alive[str(u.get_meta("id"))] = true
+		for k in dmg_sent.keys():
+			if not alive.has(k):
+				dmg_sent.erase(k)
+		st["d"] = dmg_sent
+		st["tk"] = taken
+	else:
+		var mob: Array = []
+		var still: Array = []
+		for u: Node3D in units:
+			var kd: String = u.get_meta("kind")
+			if KINDS[kd].has("spd"):
+				mob.append([u.get_meta("id"), kd, snappedf(u.position.x, 0.1), snappedf(u.position.y, 0.1),
+					snappedf(u.position.z, 0.1), snappedf(u.rotation.y, 0.01), 1 if u.get_meta("shocked", 0.0) > 0.0 else 0])
+			else:
+				still.append(u.get_meta("id"))
+		var pk: Array = []
+		for p: Node3D in pickups:
+			pk.append([p.get_meta("id"), p.get_meta("kind"), snappedf(p.position.x, 0.1), snappedf(p.position.z, 0.1)])
+		st["u"] = mob
+		st["st"] = still
+		st["pk"] = pk
+		st["gh"] = snappedf(guest_hurt, 0.1)
+		st["sc"] = score
+		st["end"] = end_flag
+	coop.publish(st)
+	if end_flag != 0:
+		coop._send_t = 0.0
+		coop._process(0.0)
+
+
+func _unit_by_id(id: int) -> Node3D:
+	for u: Node3D in units:
+		if int(u.get_meta("id")) == id:
+			return u
+	return null
+
+
+func _host_apply(r: Dictionary) -> void:
+	var d = r.get("d", {})
+	if typeof(d) == TYPE_DICTIONARY:
+		for k in d.keys():
+			var total := float(d[k])
+			var delta := total - float(dmg_applied.get(k, 0.0))
+			if delta > 0.0:
+				dmg_applied[k] = total
+				var u := _unit_by_id(int(k))
+				if u:
+					_damage(u, delta)
+	var tk = r.get("tk", [])
+	if typeof(tk) == TYPE_ARRAY and not tk.is_empty():
+		for p: Node3D in pickups.duplicate():
+			if tk.has(float(p.get_meta("id"))) or tk.has(int(p.get_meta("id"))):
+				pickups.erase(p)
+				p.queue_free()
+	for e in r.get("ev", []):
+		if typeof(e) != TYPE_ARRAY or e.size() < 5 or int(e[0]) <= ev_seen:
+			continue
+		ev_seen = int(e[0])
+		var wk := str(e[1])
+		var w: Dictionary = Game.WEAPONS.get(wk, Game.WEAPONS["shell"])
+		var muzzle := ally.position + Vector3.UP * 2.2
+		var tp := Vector3(float(e[2]), float(e[3]), float(e[4]))
+		if wk == "electric":
+			_bolt(muzzle, tp, w["color"])
+		else:
+			_shot(muzzle, (tp - muzzle).normalized() * float(w.get("speed", 80.0)), {"dmg": 0.0, "splash": 1.0, "color": w["color"]}, true, null, 1.2)
+			shots[-1]["cosmetic"] = true
+	if not ally_alive and dead_t > 0.0 and not done:
+		_end(false)
+
+
+func _guest_apply(r: Dictionary) -> void:
+	remote_score = int(r.get("sc", remote_score))
+	var gh := float(r.get("gh", 0.0))
+	if gh > guest_hurt_seen:
+		var delta := gh - guest_hurt_seen
+		guest_hurt_seen = gh
+		if dead_t <= 0.0:
+			_hurt_player(delta)
+	var alive := {}
+	for row in r.get("u", []):
+		var id := int(row[0])
+		alive[id] = true
+		var u := _unit_by_id(id)
+		if u == null:
+			u = _spawn(str(row[1]), Vector2(float(row[2]), float(row[4])))
+			if u == null:
+				continue
+			u.set_meta("id", id)
+			u.set_meta("alert", true)
+		u.set_meta("tgt", Vector3(float(row[2]), float(row[3]), float(row[4])))
+		u.set_meta("tgt_ry", float(row[5]))
+		u.set_meta("shocked", 0.5 if int(row[6]) == 1 else 0.0)
+	for id in r.get("st", []):
+		alive[int(id)] = true
+	if r.has("u"):
+		for u: Node3D in units.duplicate():
+			if not alive.has(int(u.get_meta("id"))):
+				_destroy(u)
+	var pk_alive := {}
+	for row in r.get("pk", []):
+		var id := int(row[0])
+		pk_alive[id] = true
+		if taken.has(id):
+			continue
+		var have := false
+		for p: Node3D in pickups:
+			if int(p.get_meta("id")) == id:
+				have = true
+				break
+		if not have:
+			_spawn_pickup(str(row[1]), Vector2(float(row[2]), float(row[3])))
+			pickups[-1].set_meta("id", id)
+	if r.has("pk"):
+		for p: Node3D in pickups.duplicate():
+			if not pk_alive.has(int(p.get_meta("id"))):
+				pickups.erase(p)
+				p.queue_free()
+	for e in r.get("ev", []):
+		if typeof(e) != TYPE_ARRAY or e.size() < 4 or int(e[0]) <= ev_seen:
+			continue
+		ev_seen = int(e[0])
+		var u := _unit_by_id(int(e[1]))
+		if u == null:
+			continue
+		var tgt := player if int(e[2]) == 1 else ally
+		var muzzle := u.position + Vector3.UP * 2.5
+		var col := Color(1.0, 0.25, 0.2)
+		if str(e[3]) != "":
+			col = Game.WEAPONS[str(e[3])]["color"]
+		if str(e[3]) == "electric":
+			_bolt(muzzle, tgt.position + Vector3.UP * 1.5, col)
+		else:
+			_shot(muzzle, (tgt.position + Vector3.UP * 1.5 - muzzle).normalized() * 45.0, {"dmg": 0.0, "splash": 2.0, "color": col}, false, null, 2.5)
+			shots[-1]["cosmetic"] = true
+	var ef := int(r.get("end", 0))
+	if ef != 0 and not done:
+		_end(ef == 1)
+
+
+## Guest: enemies glide to where the host says they are (sparks if shocked).
+func _guest_units(dt: float) -> void:
+	for u: Node3D in units:
+		if not u.has_meta("tgt"):
+			continue
+		var tp: Vector3 = u.get_meta("tgt")
+		u.position = u.position.lerp(tp, 1.0 - exp(-8.0 * dt))
+		u.rotation.y = lerp_angle(u.rotation.y, float(u.get_meta("tgt_ry")), 1.0 - exp(-8.0 * dt))
+		if u.get_meta("shocked", 0.0) > 0.0 and rng.randf() < dt * 6.0:
+			var c := u.position + Vector3.UP * 2.0
+			_bolt(c, c + Vector3(rng.randf_range(-1, 1), rng.randf_range(0.2, 1.2), rng.randf_range(-1, 1)).normalized() * 3.0, Game.WEAPONS["electric"]["color"])
+
+
+func _note_fire(u: Node3D, tnode: Node3D, special: String) -> void:
+	if coop == null:
+		return
+	ev_seq += 1
+	fire_ev.append([ev_seq, u.get_meta("id"), 1 if tnode == ally else 0, special])
+	if fire_ev.size() > 10:
+		fire_ev.pop_front()
+
+
+func _hurt_tank(tnode: Node3D, d: float) -> void:
+	if tnode == ally and ally != null:
+		guest_hurt += d
+	else:
+		_hurt_player(d)
+
+
+func _respawn_tick(dt: float) -> void:
+	dead_t -= dt
+	if dead_t <= 0.0:
+		dead_t = 0.0
+		player_hp = player_max * 0.6
+		player.position = Vector3(-6 if guest else -20, 0, -170)
+		player.visible = true
+		flash("BACK IN THE FIGHT!", 2.0)
 
 
 # ---------------------------------------------------------------- city

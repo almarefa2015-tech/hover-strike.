@@ -7,6 +7,11 @@ var current: Node
 func _ready() -> void:
 	get_tree().quit_on_go_back = false
 	var args := OS.get_cmdline_user_args()
+	if args.has("--coop-test-host") or args.has("--coop-test-guest"):
+		Game.coop = {"code": "123456", "host": args.has("--coop-test-host"), "seed": 777, "stage": 1}
+		start_mission()
+		_coop_test(args.has("--coop-test-host"))
+		return
 	if args.has("--autotest"):
 		show_menu()
 		_autotest(args)
@@ -56,7 +61,7 @@ func show_menu() -> void:
 	grid.add_theme_constant_override("v_separation", 8)
 	scr.add_child(grid)
 	var items := [
-		["level", "LEVEL %d" % Game.level, Color(1.0, 0.82, 0.2), start_mission],
+		["level", "LEVEL %d" % Game.level, Color(1.0, 0.82, 0.2), _play_choice],
 		["save", "SAVE", Color(0.2, 0.9, 1.0), _save_now],
 		["load", "LOAD", Color(0.3, 1.0, 0.45), start_mission],
 		["options", "OPTIONS", Color(0.75, 0.45, 1.0), _show_settings],
@@ -233,6 +238,7 @@ func start_mission() -> void:
 
 
 func _on_finished(won: bool) -> void:
+	Game.coop = {}
 	if won:
 		Game.level = 1 if Game.level >= Game.MAX_STAGE else Game.level + 1
 		Game.best_level = maxi(Game.best_level, Game.level)
@@ -288,4 +294,136 @@ func _autotest(args: PackedStringArray) -> void:
 		lv.firing = k >= 1
 		get_viewport().get_texture().get_image().save_png(out + "/shot_%d.png" % k)
 		k += 1
+	get_tree().quit()
+
+
+# ---------------------------------------------------------------- co-op lobby
+
+const COOP_DB := "https://command-strike-online-default-rtdb.europe-west1.firebasedatabase.app"
+var _lobby_poll: Timer
+
+
+func _play_choice() -> void:
+	Game.coop = {}
+	var v := _popup("LEVEL %d" % Game.level)
+	var solo := make_button("PLAY SOLO", func():
+		(v.get_meta("layer") as Control).queue_free()
+		start_mission(), Color(0.2, 0.65, 0.25))
+	solo.custom_minimum_size = Vector2(380, 74)
+	v.add_child(solo)
+	var co := make_button("CO-OP WITH A FRIEND", func():
+		(v.get_meta("layer") as Control).queue_free()
+		_coop_menu(), Color(0.2, 0.5, 0.95))
+	co.custom_minimum_size = Vector2(380, 74)
+	v.add_child(co)
+	_close_btn(v)
+
+
+func _coop_menu() -> void:
+	var v := _popup("CO-OP")
+	v.add_child(_label("Fight the same mission together!", 24, Color(0.2, 0.15, 0.1)))
+	var mk := make_button("CREATE ROOM", func():
+		(v.get_meta("layer") as Control).queue_free()
+		_coop_create(), Color(0.2, 0.65, 0.25))
+	mk.custom_minimum_size = Vector2(380, 70)
+	v.add_child(mk)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var le := LineEdit.new()
+	le.placeholder_text = "CODE"
+	le.max_length = 6
+	le.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+	le.custom_minimum_size = Vector2(200, 64)
+	le.add_theme_font_size_override("font_size", 30)
+	le.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	row.add_child(le)
+	var jn := make_button("JOIN", func():
+		var c := le.text.strip_edges()
+		if c.length() == 6 and c.is_valid_int():
+			(v.get_meta("layer") as Control).queue_free()
+			_coop_join(c), Color(0.2, 0.5, 0.95))
+	jn.custom_minimum_size = Vector2(160, 64)
+	row.add_child(jn)
+	v.add_child(row)
+	_close_btn(v)
+
+
+func _http(method: int, path: String, body = null) -> Variant:
+	var h := HTTPRequest.new()
+	h.timeout = 8.0
+	add_child(h)
+	var data := "" if body == null else JSON.stringify(body)
+	if h.request("%s/%s.json" % [COOP_DB, path], ["Content-Type: application/json"], method, data) != OK:
+		h.queue_free()
+		return null
+	var res = await h.request_completed
+	h.queue_free()
+	if int(res[1]) != 200:
+		return null
+	return JSON.parse_string((res[3] as PackedByteArray).get_string_from_utf8())
+
+
+func _coop_create() -> void:
+	var code := str(randi_range(100000, 999999))
+	var seed := randi()
+	var v := _popup("ROOM CODE")
+	var wait := _label("...", 28, Color(0.2, 0.15, 0.1))
+	v.add_child(wait)
+	var ok = await _http(HTTPClient.METHOD_PUT, "rooms/" + code, {"kind": "tankcoop", "status": "waiting", "seed": seed, "stage": Game.level, "t": Time.get_unix_time_from_system()})
+	if ok == null:
+		wait.text = "No internet connection"
+		_close_btn(v)
+		return
+	wait.text = code
+	wait.add_theme_font_size_override("font_size", 64)
+	v.add_child(_label("Send the code to your friend and wait...", 22, Color(0.2, 0.15, 0.1)))
+	var msg := "Join me in Tank Fury co-op! Room code: %s\nhttps://play.google.com/store/apps/details?id=com.khaled.naughtytank" % code
+	var wa := make_button("SEND ON WHATSAPP", func(): OS.shell_open("https://wa.me/?text=" + msg.uri_encode()), Color(0.15, 0.7, 0.35))
+	wa.custom_minimum_size = Vector2(380, 70)
+	v.add_child(wa)
+	var cancel := make_button("CANCEL", func():
+		if _lobby_poll:
+			_lobby_poll.queue_free()
+			_lobby_poll = null
+		_http(HTTPClient.METHOD_DELETE, "rooms/" + code)
+		(v.get_meta("layer") as Control).queue_free(), Color(0.8, 0.3, 0.3))
+	cancel.custom_minimum_size = Vector2(240, 60)
+	v.add_child(cancel)
+	_lobby_poll = Timer.new()
+	_lobby_poll.wait_time = 1.2
+	add_child(_lobby_poll)
+	_lobby_poll.timeout.connect(func():
+		var st = await _http(HTTPClient.METHOD_GET, "rooms/%s/status" % code)
+		if st == "playing" and _lobby_poll:
+			_lobby_poll.queue_free()
+			_lobby_poll = null
+			Game.coop = {"code": code, "host": true, "seed": seed, "stage": Game.level}
+			start_mission())
+	_lobby_poll.start()
+
+
+func _coop_join(code: String) -> void:
+	var v := _popup("JOINING...")
+	var r = await _http(HTTPClient.METHOD_GET, "rooms/" + code)
+	if typeof(r) != TYPE_DICTIONARY or r.get("kind", "") != "tankcoop" or r.get("status", "") != "waiting":
+		v.add_child(_label("Wrong code or the room is closed", 26, Color(0.6, 0.15, 0.1)))
+		_close_btn(v)
+		return
+	await _http(HTTPClient.METHOD_PATCH, "rooms/" + code, {"status": "playing"})
+	Game.coop = {"code": code, "host": false, "seed": int(r["seed"]), "stage": int(r["stage"])}
+	start_mission()
+
+
+func _coop_test(is_host: bool) -> void:
+	var out := "/tmp/hsout"
+	DirAccess.make_dir_recursive_absolute(out)
+	var lv = current
+	var tag := "host" if is_host else "guest"
+	for k in 8:
+		await get_tree().create_timer(2.0).timeout
+		if k == 2:
+			lv.player.position = Vector3(0, 0, -10) if is_host else Vector3(12, 0, -10)
+		lv.firing = k >= 2
+		print("COOP %s k=%d units=%d pickups=%d hp=%.0f ally=%s heard=%.1f score=%d" % [tag, k, lv.units.size(), lv.pickups.size(), lv.player_hp, str(lv.ally.position.round()), lv.coop.last_heard, lv.score if is_host else lv.remote_score])
+		get_viewport().get_texture().get_image().save_png(out + "/coop_%s_%d.png" % [tag, k])
 	get_tree().quit()

@@ -32,6 +32,7 @@ var rate_asks := 0
 var sound_on := true
 var music_vol := 0.8
 var sfx_vol := 1.0
+var coop := {}          # set while an online co-op mission is running: code, host, seed, stage
 
 
 func _ready() -> void:
