@@ -46,7 +46,13 @@ const PETS := {
 		"title": "Panda", "model": "res://models/panda.glb", "portrait": "res://ui/panda_open.jpg",
 		"anims": STD_ANIMS,
 	},
+	"limo": {
+		"title": "Limo", "model": "res://models/limo.scn", "portrait": "res://ui/limo_open.jpg",
+		"anims": STD_ANIMS,
+	},
 }
+const PET_ORDER := ["fox", "panda", "limo"]
+const PET_COLOR := {"fox": Color(1, 0.6, 0.3), "panda": Color(0.7, 0.5, 1), "limo": Color(0.35, 0.95, 0.45)}
 
 # Hyper3D clip ids for: Idle, Happy Idle, Big Stomach Hit, Head Hit, Joyful Jump,
 # Sad Idle, Hip Hop Dancing, Singing, Walking, Jogging
@@ -401,8 +407,10 @@ func _switch_pet(id: String) -> void:
 	jaw = skel.find_bone("Jaw")
 	jaw_deg = Vector2(-45.0, 2.0)
 	if jaw < 0:
-		jaw = skel.find_bone("JawX")   # added by our script: rest pose is the closed mouth
+		jaw = skel.find_bone("JawX")   # added by our script
 		jaw_deg = Vector2(0.0, 20.0)
+		if id == "limo":
+			jaw_deg = Vector2(-8.0, 16.0)   # his model smiles with the mouth a little open
 	if jaw >= 0:
 		jaw_rest = skel.get_bone_rest(jaw)
 		jaw_axis = (skel.get_bone_global_rest(jaw).basis.inverse() * Vector3.RIGHT).normalized()
@@ -417,6 +425,8 @@ func _switch_pet(id: String) -> void:
 		ward.hat_mul = 0.82
 	if id == "panda" and costume == "":
 		ward.hat_zf = -0.1; ward.hat_yf = 0.35
+	if id == "limo":   # his head box includes the big ears
+		ward.hat_mul = 0.68; ward.hat_yf = -0.05; ward.glasses_mul = 0.66; ward.eye_f = 0.52
 	_apply_outfit()
 	_load_voice_name()
 	_refresh_ui()
@@ -920,18 +930,22 @@ func _show_pet_picker() -> void:
 	var row := HBoxContainer.new(); row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 24)
 	v.add_child(row)
-	for id in ["fox", "panda"]:
-		if not ResourceLoader.exists(PETS[id]["model"]):
-			continue
+	var ids := []
+	for id in PET_ORDER:
+		if ResourceLoader.exists(PETS[id]["model"]):
+			ids.append(id)
+	if ids.size() > 2:
+		row.add_theme_constant_override("separation", 14)
+	for id in ids:
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(260, 420)
+		b.custom_minimum_size = Vector2(260, 420) if ids.size() <= 2 else Vector2(196, 360)
 		b.icon = load(PETS[id]["portrait"]); b.expand_icon = true
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 		var nm := str(save["pets"].get(id, {}).get("name", ""))
 		b.text = nm if nm != "" else PETS[id]["title"]
 		b.add_theme_font_size_override("font_size", 32)
-		var col := Color(1, 0.6, 0.3) if id == "fox" else Color(0.7, 0.5, 1)
+		var col: Color = PET_COLOR.get(id, Color(0.7, 0.5, 1))
 		for st in ["normal", "hover", "focus"]:
 			var sb := _neon_box(col); sb.bg_color = Color(1, 1, 1, 0.95)
 			b.add_theme_stylebox_override(st, sb)

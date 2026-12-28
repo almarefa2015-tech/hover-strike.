@@ -32,6 +32,8 @@ var head_bone := -1
 var hat_zf := 0.3
 var hat_mul := 1.0
 var hat_yf := 0.0
+var glasses_mul := 1.0
+var eye_f := 0.40
 var head_box := AABB()     # head size in model rest space
 var acc_node: Node3D
 
@@ -176,8 +178,8 @@ func set_accessory(kind: String, scene: PackedScene, id: String = "") -> void:
 		var top := Vector3(head_box.get_center().x, head_box.end.y - head_box.size.y * ((0.1 if is_cap else 0.12) - hat_yf), hz)
 		target = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), top - Vector3(ab.get_center().x, ab.position.y, cz) * s)
 	else:
-		var s := hw * 0.92 / maxf(0.01, ab.size.x)
-		var eyes := Vector3(head_box.get_center().x, head_box.end.y - head_box.size.y * 0.40, head_box.end.z - head_box.size.z * 0.08)
+		var s := glasses_mul * hw * 0.92 / maxf(0.01, ab.size.x)
+		var eyes := Vector3(head_box.get_center().x, head_box.end.y - head_box.size.y * eye_f, head_box.end.z - head_box.size.z * 0.08)
 		target = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * s), eyes - Vector3(ab.get_center().x, ab.get_center().y, ab.end.z) * s)
 	# holder sits on the head bone (rest pose); express target in that bone's space
 	var bone_rest := skel.get_bone_global_rest(head_bone)
