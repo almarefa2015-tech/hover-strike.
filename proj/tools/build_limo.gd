@@ -2,6 +2,8 @@ extends SceneTree
 # Offline: turn the Hyper3D Limo rig into res://models/limo.scn (adds a JawX bone for talking,
 # copies the 10 base clips from the panda) and writes res://anims/bN/limo.res for every move pack.
 const RT := preload("res://tools/rt_lib.gd")
+# env LIMO_SRC / LIMO_NAME build an outfit (e.g. res://models/outfits/limo_cap_src.glb, limo_cap)
+var OUTFIT := OS.get_environment("LIMO_NAME") != ""
 
 func _smooth(e0: float, e1: float, x: float) -> float:
 	return clampf((x - e0) / (e1 - e0), 0.0, 1.0)
@@ -11,7 +13,9 @@ func add_jaw(root: Node) -> void:
 	var mi: MeshInstance3D = root.find_children("*", "MeshInstance3D", true, false)[0]
 	var head := sk.find_bone("Head")
 	var hg := sk.get_bone_global_rest(head)
-	var pivot := Vector3(-0.07, 1.30, 0.25)
+	var H := hg.origin
+	var S := mi.get_aabb().size.y / 1.9
+	var pivot := Vector3(H.x if OUTFIT else -0.07, H.y + 0.11 * S, H.z + 0.094 * S)
 	var jb := sk.get_bone_count()
 	sk.add_bone("JawX")
 	sk.set_bone_parent(jb, head)
@@ -36,7 +40,7 @@ func add_jaw(root: Node) -> void:
 	var tail_n := 0
 	for i in v.size():
 		var p := v[i]
-		if p.z > -0.15 or p.y > 0.65: continue
+		if p.z > -0.15 * S or p.y > 0.65 * S: continue
 		var moved := false
 		for k in K:
 			var bn := String(skin.get_bind_name(bo[i*K+k]))
@@ -51,13 +55,13 @@ func add_jaw(root: Node) -> void:
 	var hn := 0
 	for i in v.size():
 		var p := v[i]
-		var f := _smooth(1.10, 1.24, p.y)
+		var f := _smooth(H.y - 0.09 * S, H.y + 0.05 * S, p.y)
 		if f <= 0.0: continue
 		var armw := 0.0
 		for k in K:
 			var bn := String(skin.get_bind_name(bo[i*K+k]))
 			if bn.contains("Hand") or bn.contains("Arm"): armw += we[i*K+k]
-		if armw > 0.25: continue
+		if armw > 0.25 and (not OUTFIT or p.y < H.y + 0.18 * S): continue
 		var slot := -1
 		var lo := 0
 		for k in K:
@@ -75,8 +79,8 @@ func add_jaw(root: Node) -> void:
 	var n := 0
 	for i in v.size():
 		var p := v[i]
-		var w := _smooth(1.305, 1.275, p.y) * _smooth(1.13, 1.19, p.y) \
-			* _smooth(0.24, 0.15, absf(p.x - pivot.x)) * _smooth(0.30, 0.40, p.z)
+		var w := _smooth(H.y + 0.115 * S, H.y + 0.085 * S, p.y) * _smooth(H.y - 0.06 * S, H.y, p.y) \
+			* _smooth(0.24 * S, 0.15 * S, absf(p.x - pivot.x)) * _smooth(H.z + 0.144 * S, H.z + 0.244 * S, p.z)
 		if w <= 0.001: continue
 		n += 1
 		var lo := 0
@@ -141,7 +145,7 @@ func _own(n: Node, owner: Node) -> void:
 
 func _init():
 	var rt = RT.new()
-	var root: Node3D = load("res://models/limo_src.glb").instantiate()
+	var root: Node3D = load(OS.get_environment("LIMO_SRC") if OUTFIT else "res://models/limo_src.glb").instantiate()
 	add_jaw(root)
 	var panda: Node = load("res://models/panda.glb").instantiate()
 	var pap: AnimationPlayer = panda.find_children("*", "AnimationPlayer", true, false)[0]
@@ -157,7 +161,7 @@ func _init():
 	ap.add_animation_library("", lib)
 	_own(root, root)
 	var ps := PackedScene.new(); ps.pack(root)
-	print("save scn ", ResourceSaver.save(ps, "res://models/limo.scn"), " base clips ", lib.get_animation_list().size())
+	print("save scn ", ResourceSaver.save(ps, ("res://models/outfits/%s.scn" % OS.get_environment("LIMO_NAME")) if OUTFIT else "res://models/limo.scn"), " base clips ", lib.get_animation_list().size())
 	for i in range(1, 11):
 		var src := "res://anims/b%d/panda.res" % i
 		if not ResourceLoader.exists(src): continue
@@ -167,5 +171,5 @@ func _init():
 			var r: Animation = rt.retarget(panda, sl.get_animation(nm), root)
 			r.compress()
 			ol.add_animation(nm, r)
-		print("b", i, " ", ResourceSaver.save(ol, "res://anims/b%d/limo.res" % i), " ", ol.get_animation_list().size())
+		print("b", i, " ", ResourceSaver.save(ol, "res://anims/b%d/%s.res" % [i, OS.get_environment("LIMO_NAME") if OUTFIT else "limo"]), " ", ol.get_animation_list().size())
 	quit()

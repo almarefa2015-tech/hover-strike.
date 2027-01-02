@@ -1587,6 +1587,9 @@ func _costume() -> String:
 
 
 func _costume_path(pid: String, cid: String) -> String:
+	var scn := "res://models/outfits/%s_%s.scn" % [pid, cid]   # built offline (Limo's outfits)
+	if ResourceLoader.exists(scn):
+		return scn
 	return "res://models/outfits/%s_%s.glb" % [pid, cid]
 
 
